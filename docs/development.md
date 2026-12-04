@@ -31,10 +31,15 @@ npm ci
 npm run build && npm start
 npm run dev                         # ts-node, no build step
 npm test                            # jest unit tests
+npm run test:integration            # against a real Postgres (starts its own container; or set TEST_DATABASE_URL)
 npm run lint && npm run typecheck
 
 docker build -t payment-service .
 docker run --rm -p 50051:50051 -e PORT=50051 payment-service
+
+# with charge records (idempotency keys, status, void)
+docker run -d --name payment-db -p 127.0.0.1:5432:5432 -e POSTGRES_USER=payment -e POSTGRES_PASSWORD=payment -e POSTGRES_DB=payment postgres:17-alpine
+DATABASE_URL='postgres://payment:payment@localhost:5432/payment?sslmode=disable' npm start
 ```
 
 ### Manual gRPC testing (reflection is on; `-proto` also works)
@@ -53,6 +58,15 @@ grpcurl -plaintext -proto proto/payment.proto -d '{
                   "credit_card_expiration_year": 2030, "credit_card_expiration_month": 12}
 }' localhost:50051 hipstershop.PaymentService/Charge
 
+# with a key: repeating the call answers the same transaction_id and charges nothing new
+grpcurl -plaintext -d '{
+  "amount": {"currency_code": "USD", "units": 50}, "idempotency_key": "order-1",
+  "credit_card": {"credit_card_number": "4111111111111111", "credit_card_cvv": 123,
+                  "credit_card_expiration_year": 2030, "credit_card_expiration_month": 12}
+}' localhost:50051 hipstershop.PaymentService/Charge
+grpcurl -plaintext -d '{"idempotency_key": "order-1"}' localhost:50051 hipstershop.PaymentService/GetChargeStatus
+grpcurl -plaintext -d '{"idempotency_key": "order-1"}' localhost:50051 hipstershop.PaymentService/VoidCharge
+
 # same transaction id -> same refund id
 grpcurl -plaintext -proto proto/payment.proto -d '{"transaction_id": "abc"}' \
   localhost:50051 hipstershop.PaymentService/Refund
@@ -66,7 +80,12 @@ grpcurl -plaintext -proto proto/health.proto localhost:50051 grpc.health.v1.Heal
 ├── src/
 │   ├── server.ts        # gRPC bootstrap, wires handlers.ts and the shutdown
 │   ├── lifecycle.ts     # health state, graceful shutdown (drain, NOT_SERVING, flush, exit)
-│   ├── handlers.ts      # Charge + Refund gRPC handlers, safe logging, status mapping
+│   ├── handlers.ts      # gRPC handlers, safe logging, status mapping
+│   ├── payments.ts      # idempotency keys, charge status, void, refund against the records
+│   ├── idempotency-key.ts / charge-store.ts # key format; the records and their SQL
+│   ├── database.ts / database-config.ts     # bounded pg pool, DATABASE_URL
+│   ├── migrations.ts / schema-wait.ts       # versioned migrations, waiting for the database at start
+│   ├── redaction.ts     # scrubbing of error text and stacks
 │   ├── charge.ts        # card validation, test-card outcomes, fake charge, card masking
 │   ├── clock.ts         # Clock (now, sleep) and the system clock; injected into charge() (CODE-07)
 │   ├── refund.ts        # simulated, idempotent refund
@@ -78,7 +97,7 @@ grpcurl -plaintext -proto proto/health.proto localhost:50051 grpc.health.v1.Heal
 │   ├── metrics.ts       # build_info gauge, payment_charges_total{outcome}
 │   ├── reflection.ts    # gRPC server reflection (v1, v1alpha)
 │   └── types/simple-card-validator.d.ts
-├── __tests__/           # jest (fake clock in __tests__/helpers, no real sleeps against timers): charge, refund, handlers (in-process gRPC server, log capture), telemetry on/off, log shape, real server process (JSON lines, trace ids, SIGTERM)
+├── __tests__/           # jest: charge, refund, idempotency, status and void, handlers (in-process gRPC server, log capture), telemetry, log shape, real server process; __tests__/integration = real Postgres
 ├── proto/               # payment.proto, health.proto (loaded at runtime by @grpc/proto-loader; no codegen)
 ├── package.json / package-lock.json / tsconfig.json
 ├── Dockerfile

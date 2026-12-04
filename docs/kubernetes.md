@@ -1,6 +1,6 @@
 # Kubernetes
 
-**Workload:** stateless `Deployment`; scale freely.
+**Workload:** `Deployment` without local state; the charge records are in Postgres, so replicas are interchangeable.
 
 **Ports to declare**
 
@@ -23,9 +23,9 @@ livenessProbe:
   failureThreshold: 3
 ```
 
-(The Node health handler implements `Check` only; `grpc:` probes only call `Check`.)
+(The Node health handler implements `Check` only; `grpc:` probes only call `Check`.) With `DATABASE_URL` set, `Check` answers `NOT_SERVING` until the schema is ready. A liveness probe on the same check would restart a pod that waits longer than its failure threshold for the database; a `startupProbe` (for example `grpc` on 50051, `periodSeconds: 5`, `failureThreshold: 60`) avoids that.
 
-**Graceful shutdown:** on `SIGTERM` (or `SIGINT`) the health service switches to `NOT_SERVING`, the server stops accepting calls and waits for in-flight RPCs (a `Charge` in progress is answered, not cut off) for at most `SHUTDOWN_DRAIN_TIMEOUT_MS` (default 5000; calls still running after that are cancelled), then OpenTelemetry/Pyroscope are flushed (at most 3 s) and the process exits with code 0. Worst case 8 s with the defaults, so set `terminationGracePeriodSeconds: 10` (the old value 5 can cut a slow charge). Verified with a built `dist/server.js`: a `Charge` with the 3 s processing-error card, `SIGTERM` after 0.5 s: the call was answered with `processing_error` at ~2.5 s, exit code 0; a new connection during the drain is refused, so a readiness probe fails. A second signal is not intercepted and kills the process at once.
+**Graceful shutdown:** on `SIGTERM` (or `SIGINT`) the health service switches to `NOT_SERVING`, the server stops accepting calls and waits for in-flight RPCs (a `Charge` in progress is answered, not cut off) for at most `SHUTDOWN_DRAIN_TIMEOUT_MS` (default 6000; calls still running after that are cancelled), then the database pool is closed (at most 0.5 s), OpenTelemetry/Pyroscope are flushed (at most 3 s) and the process exits with code 0. Worst case 9.5 s with the defaults, after the `preStop` sleep: set `terminationGracePeriodSeconds` to at least 17 with `preStopSleepSeconds: 5` (20 recommended). The old value 5 cuts a slow charge. A second signal is not intercepted and kills the process at once.
 
 **Security context**
 
@@ -47,9 +47,9 @@ resources:
   limits:   { cpu: "500m", memory: 192Mi }
 ```
 
-**Config / secrets:** none. Plain env only.
+**Config / secrets:** `DATABASE_URL` from a secret, with `sslmode=verify-full` and the CA file of the database mounted read-only at the path the URL names (`sslrootcert=`). The `payment` database and its user are created outside the service; the user needs to own the schema it migrates. Connections: `DB_POOL_MAX` (5) per replica plus one while a replica starts. `OTEL_LOGS_EXPORTER=none` where a node agent collects stdout.
 
-**Network policy:** only `checkout-service` should be allowed to reach port `50051`; this service handles card data.
+**Network policy:** only `checkout-service` should be allowed to reach port `50051`; this service handles card data. Egress to Postgres (`5432`) is needed besides DNS and monitoring.
 
 **Telemetry:** pushed, not scraped — OTLP/gRPC to Alloy (`global.monitoring.otlpEndpoint`), profiles to Alloy `:4040`. Metrics carry `job="payment-service"` and `instance=<pod>`; no scrape annotations or `ServiceMonitor` are needed.
 
