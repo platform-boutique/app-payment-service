@@ -12,7 +12,12 @@ import * as api from '@opentelemetry/api';
 import { monitorEventLoopDelay } from 'perf_hooks';
 import Pyroscope from '@pyroscope/nodejs';
 
-import { pyroscopeTags, resolveTelemetryConfig, resourceAttributes } from './telemetry-config';
+import {
+  pyroscopeTags,
+  resolveTelemetryConfig,
+  resourceAttributes,
+  SHUTDOWN_FLUSH_TIMEOUT_MS,
+} from './telemetry-config';
 import { createPaymentOutcomeCounter, registerBuildInfo, registerPoolMetrics } from './metrics';
 import type { PoolStats } from './database';
 
@@ -239,8 +244,6 @@ if (telemetryConfig.pyroscopeAddr) {
   Pyroscope.start();
 }
 
-/** Upper bound for flushing telemetry on shutdown. */
-export const SHUTDOWN_FLUSH_TIMEOUT_MS = 3000;
 let flushing: Promise<void> | null = null;
 
 /**
@@ -270,4 +273,4 @@ export async function shutdown(exit: (code: number) => void = process.exit): Pro
   exit(0);
 }
 
-export { sdk };
+export { sdk, SHUTDOWN_FLUSH_TIMEOUT_MS };

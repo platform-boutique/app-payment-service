@@ -22,8 +22,12 @@ export function createHealth(initiallyServing = true): Health {
   };
 }
 
-/** Default upper bound for waiting on in-flight RPCs (the 3 s processing-error card fits). */
-export const DEFAULT_DRAIN_TIMEOUT_MS = 5000;
+/**
+ * Default upper bound for waiting on in-flight RPCs. The longest call with the default settings is a keyed Charge
+ * with the processing-error test card: the record lookup (up to DB_TIMEOUT_MS, 2 s) and then the 3 s issuer wait.
+ * Drain, database close (0.5 s) and telemetry flush (3 s) together stay within the 10 s shutdown budget.
+ */
+export const DEFAULT_DRAIN_TIMEOUT_MS = 6000;
 
 /** Reads SHUTDOWN_DRAIN_TIMEOUT_MS (a positive integer of milliseconds); anything else uses the default. */
 export function drainTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number {

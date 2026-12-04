@@ -1,5 +1,8 @@
 import { hostname } from 'os';
 
+/** Upper bound for flushing telemetry on shutdown. */
+export const SHUTDOWN_FLUSH_TIMEOUT_MS = 3000;
+
 /**
  * Uniform telemetry contract (pure: reads only the env object it is given).
  *

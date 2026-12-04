@@ -8,7 +8,10 @@ import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import { makeHandlers } from '../src/handlers';
 import { createLogger } from '../src/logger';
-import { TEST_CARDS } from '../src/charge';
+import { PROCESSING_ERROR_DELAY_MS, TEST_CARDS } from '../src/charge';
+import { DB_CLOSE_TIMEOUT_MS } from '../src/database';
+import { DEFAULT_DB_TIMEOUT_MS } from '../src/database-config';
+import { SHUTDOWN_FLUSH_TIMEOUT_MS } from '../src/telemetry-config';
 import { FakeClock } from './helpers/fake-clock';
 import {
   createHealth,
@@ -196,6 +199,17 @@ describe('health', () => {
     health.setServing(false);
     health.check({} as never, (_e, r) => statuses.push(r!.status));
     expect(statuses).toEqual(['SERVING', 'NOT_SERVING']);
+  });
+});
+
+describe('shutdown budget with the default settings', () => {
+  it('the drain covers the longest charge and the whole shutdown stays within 10 s', () => {
+    expect(DEFAULT_DRAIN_TIMEOUT_MS).toBeGreaterThan(
+      DEFAULT_DB_TIMEOUT_MS + PROCESSING_ERROR_DELAY_MS,
+    );
+    expect(
+      DEFAULT_DRAIN_TIMEOUT_MS + DB_CLOSE_TIMEOUT_MS + SHUTDOWN_FLUSH_TIMEOUT_MS,
+    ).toBeLessThanOrEqual(10000);
   });
 });
 

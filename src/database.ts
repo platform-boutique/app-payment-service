@@ -21,6 +21,8 @@ const IDLE_TIMEOUT_MS = 30000;
 const MIGRATION_CONNECT_TIMEOUT_MS = 5000;
 /** The client gives up this long after the server should have. */
 const CLIENT_MARGIN_MS = 500;
+/** Default bound for closing the pool on shutdown. */
+export const DB_CLOSE_TIMEOUT_MS = 500;
 
 /**
  * The database cannot be used right now (unreachable, timed out, ...). Whether a write that failed this way was
@@ -151,7 +153,7 @@ export class Database implements OperationRunner {
   }
 
   /** Closes the pool, waiting at most `timeoutMs` for connections that are still in use. Idempotent. */
-  close(timeoutMs: number = CLIENT_MARGIN_MS): Promise<void> {
+  close(timeoutMs: number = DB_CLOSE_TIMEOUT_MS): Promise<void> {
     this.closing ??= bounded(this.pool.end(), timeoutMs);
     return this.closing;
   }
