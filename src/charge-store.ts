@@ -37,6 +37,11 @@ export interface ChargeStore {
     amount: RecordedAmount,
     transactionId: string,
   ): Promise<{ record: ChargeRecord; created: boolean }>;
+  /**
+   * Closes the key and returns its record, which is then `voided` (there was nothing under the key; no charge can
+   * be inserted any more) or `refunded` (there was a charge). Waits for an uncommitted insert of the same key.
+   */
+  voidKey(key: string, refundIdOf: (transactionId: string) => string): Promise<ChargeRecord>;
 }
 
 interface Row {
@@ -107,4 +112,36 @@ export class PostgresChargeStore implements ChargeStore {
       return { record: existing, created: false };
     });
   }
+
+  voidKey(key: string, refundIdOf: (transactionId: string) => string): Promise<ChargeRecord> {
+    return this.database.run(async (db) => {
+      const { rows } = await db.query<Row>(
+        `INSERT INTO charges (idempotency_key, state) VALUES ($1, 'voided')
+         ON CONFLICT (idempotency_key) DO NOTHING
+         RETURNING ${COLUMNS}`,
+        [key],
+      );
+      if (rows.length > 0) return toRecord(rows[0]);
+      const existing = await selectOne(db, 'idempotency_key', key);
+      if (!existing) throw new Error('a conflicting charge record disappeared');
+      if (existing.state !== 'charged') return existing;
+      return markRefunded(db, existing.transactionId as string, refundIdOf);
+    });
+  }
+}
+
+/** charged -> refunded; a record that was refunded meanwhile is returned as it is. */
+async function markRefunded(
+  db: Queryable,
+  transactionId: string,
+  refundIdOf: (transactionId: string) => string,
+): Promise<ChargeRecord> {
+  await db.query(
+    `UPDATE charges SET state = 'refunded', refund_id = $2, updated_at = now()
+     WHERE transaction_id = $1 AND state = 'charged'`,
+    [transactionId, refundIdOf(transactionId)],
+  );
+  const record = await selectOne(db, 'transaction_id', transactionId);
+  if (!record) throw new Error('a charge record disappeared');
+  return record;
 }

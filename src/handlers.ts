@@ -2,7 +2,13 @@ import * as grpc from '@grpc/grpc-js';
 import { maskCard, type ChargeDeps, type ChargeRequest, type ChargeResponse } from './charge';
 import type { ChargeStore } from './charge-store';
 import { isValidIdempotencyKey } from './idempotency-key';
-import { processCharge } from './payments';
+import {
+  chargeStatus,
+  processCharge,
+  voidCharge,
+  type ChargeStatusResponse,
+  type KeyRequest,
+} from './payments';
 import { refund, type RefundRequest, type RefundResponse } from './refund';
 import { PaymentError, PaymentStoreUnavailable, toGrpcError } from './errors';
 import type { Logger } from './logger';
@@ -121,5 +127,61 @@ export function makeHandlers({
     }
   }
 
-  return { charge: chargeHandler, refund: refundHandler };
+  /** GetChargeStatus and VoidCharge: both take a key and answer what is recorded under it. */
+  function keyHandler(
+    method: 'GetChargeStatus' | 'VoidCharge',
+    operation: (request: KeyRequest, records: ChargeStore | null) => Promise<ChargeStatusResponse>,
+    done: string,
+  ) {
+    return (
+      call: grpc.ServerUnaryCall<KeyRequest, ChargeStatusResponse>,
+      callback: grpc.sendUnaryData<ChargeStatusResponse>,
+    ): void => {
+      const endMetrics = startRpcMetrics(method);
+      const raw = call.request.idempotency_key;
+      const keyField = raw && isValidIdempotencyKey(raw) ? { idempotency_key: raw } : {};
+      operation(call.request, records).then(
+        (response) => {
+          logger.info(
+            {
+              ...keyField,
+              state: response.state,
+              transaction_id: response.transaction_id,
+              refund_id: response.refund_id,
+            },
+            done,
+          );
+          endMetrics(grpc.status.OK);
+          callback(null, response);
+        },
+        (err: unknown) => {
+          const { code, message } = toGrpcError(err);
+          const fields = {
+            ...keyField,
+            reason: err instanceof PaymentError ? err.reason : 'internal_error',
+            grpc_code: code,
+          };
+          if (err instanceof PaymentStoreUnavailable) {
+            logger.error({ ...fields, error: err.detail }, `${method} failed`);
+          } else if (err instanceof PaymentError) {
+            logger.warn(fields, `${method} failed`);
+          } else {
+            logger.error(
+              { ...fields, error: err instanceof Error ? err.name : typeof err },
+              `${method} failed unexpectedly`,
+            );
+          }
+          endMetrics(code);
+          callback({ code, message });
+        },
+      );
+    };
+  }
+
+  return {
+    charge: chargeHandler,
+    refund: refundHandler,
+    getChargeStatus: keyHandler('GetChargeStatus', chargeStatus, 'Charge status answered'),
+    voidCharge: keyHandler('VoidCharge', voidCharge, 'Charge voided'),
+  };
 }

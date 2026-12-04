@@ -37,6 +37,40 @@ export function storeContract(store: () => ChargeStore): void {
     expect(new Set(results.map((r) => r.record.transactionId)).size).toBe(1);
   });
 
+  const refundIdOf = (tx: string) => `refund-of-${tx}`;
+
+  it('voiding an unknown key blocks it for good', async () => {
+    const key = newKey();
+    const voided = await store().voidKey(key, refundIdOf);
+    expect(voided).toEqual({
+      idempotencyKey: key,
+      state: 'voided',
+      transactionId: null,
+      amount: null,
+      refundId: null,
+    });
+    const late = await store().insertCharge(key, AMOUNT, randomUUID());
+    expect(late.created).toBe(false);
+    expect(late.record.state).toBe('voided');
+    expect(await store().voidKey(key, refundIdOf)).toEqual(voided);
+  });
+
+  it('voiding a charged key refunds the charge, once', async () => {
+    const key = newKey();
+    const tx = randomUUID();
+    await store().insertCharge(key, AMOUNT, tx);
+    const results = await Promise.all([1, 2, 3].map(() => store().voidKey(key, refundIdOf)));
+    for (const record of results) {
+      expect(record).toMatchObject({
+        state: 'refunded',
+        transactionId: tx,
+        refundId: refundIdOf(tx),
+        amount: AMOUNT,
+      });
+    }
+    expect(await store().findByKey(key)).toEqual(results[0]);
+  });
+
   it('keeps an int64 amount exactly', async () => {
     const key = newKey();
     const amount = { currency_code: 'JPY', units: '9223372036854775807', nanos: 999999999 };

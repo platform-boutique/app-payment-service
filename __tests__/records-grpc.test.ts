@@ -123,3 +123,45 @@ describe('Charge with idempotency_key over gRPC', () => {
     expect(lines.join('')).not.toContain('secret value');
   });
 });
+
+describe('GetChargeStatus and VoidCharge over gRPC', () => {
+  const key = { idempotency_key: 'order-1' };
+
+  it('sends the states as proto enum values, with transaction, refund id and amount', async () => {
+    expect(await client.getChargeStatus(key)).toEqual({
+      state: 'CHARGE_STATE_NOT_RECORDED',
+      transaction_id: '',
+      refund_id: '',
+      amount: null,
+    });
+    const charged = await client.charge(chargeRequest('order-1'));
+    expect(await client.getChargeStatus(key)).toMatchObject({
+      state: 'CHARGE_STATE_CHARGED',
+      transaction_id: charged.transaction_id,
+      amount: { currency_code: 'USD', units: '25', nanos: 0 },
+    });
+    const voided = await client.voidCharge(key);
+    expect(voided.state).toBe('CHARGE_STATE_REFUNDED');
+    expect(voided.refund_id).toBeTruthy();
+    await expect(client.charge(chargeRequest('order-1'))).rejects.toMatchObject({
+      code: grpc.status.FAILED_PRECONDITION,
+      details: expect.stringMatching(/^charge_refunded: /),
+    });
+  });
+
+  it('VoidCharge first: the Charge that arrives later is refused', async () => {
+    expect((await client.voidCharge(key)).state).toBe('CHARGE_STATE_VOIDED');
+    await expect(client.charge(chargeRequest('order-1'))).rejects.toMatchObject({
+      code: grpc.status.FAILED_PRECONDITION,
+      details: expect.stringMatching(/^charge_voided: /),
+    });
+  });
+
+  it('records away: UNAVAILABLE', async () => {
+    store.down = true;
+    await expect(client.voidCharge(key)).rejects.toMatchObject({ code: grpc.status.UNAVAILABLE });
+    await expect(client.getChargeStatus(key)).rejects.toMatchObject({
+      code: grpc.status.UNAVAILABLE,
+    });
+  });
+});

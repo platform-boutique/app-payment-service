@@ -14,6 +14,10 @@ export interface RefundResponse {
 /** Fixed namespace so the same transaction id always yields the same refund id. */
 const REFUND_NAMESPACE = '6f1d3c0e-5b7a-4c1e-9a52-2f0b8d7e4a10';
 
+/** The refund id of a transaction: derived from it, so every replica and every retry gives the same one. */
+export const refundIdOf = (transactionId: string): string =>
+  uuidv5(transactionId, REFUND_NAMESPACE);
+
 /**
  * Simulated refund. Nothing is stored and the transaction is not looked up
  * (the service keeps no state): any non-empty transaction id is accepted.
@@ -30,5 +34,5 @@ export function refund(request: RefundRequest): RefundResponse {
   if (amount) {
     assertValidMoney(amount, 'amount');
   }
-  return { refund_id: uuidv5(transactionId, REFUND_NAMESPACE) };
+  return { refund_id: refundIdOf(transactionId) };
 }

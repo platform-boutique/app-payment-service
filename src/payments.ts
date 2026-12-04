@@ -14,6 +14,7 @@ import {
 } from './charge';
 import { StoreUnavailable } from './database';
 import {
+  ChargeRecordsDisabled,
   ChargeRefunded,
   ChargeVoided,
   IdempotencyKeyReused,
@@ -22,6 +23,7 @@ import {
 } from './errors';
 import { assertValidIdempotencyKey } from './idempotency-key';
 import { assertValidMoney, type Money } from './money';
+import { refundIdOf } from './refund';
 
 export interface ChargeResult {
   response: ChargeResponse;
@@ -99,4 +101,63 @@ export async function processCharge(
     response: { transaction_id: transactionId, idempotency_recorded: true },
     replayed: false,
   };
+}
+
+export type ChargeState =
+  | 'CHARGE_STATE_NOT_RECORDED'
+  | 'CHARGE_STATE_CHARGED'
+  | 'CHARGE_STATE_REFUNDED'
+  | 'CHARGE_STATE_VOIDED';
+
+export interface KeyRequest {
+  idempotency_key?: string;
+}
+
+export interface ChargeStatusResponse {
+  state: ChargeState;
+  transaction_id?: string;
+  refund_id?: string;
+  amount?: RecordedAmount;
+}
+
+const STATES: Record<ChargeRecord['state'], ChargeState> = {
+  charged: 'CHARGE_STATE_CHARGED',
+  refunded: 'CHARGE_STATE_REFUNDED',
+  voided: 'CHARGE_STATE_VOIDED',
+};
+
+function statusOf(record: ChargeRecord | null): ChargeStatusResponse {
+  if (!record) return { state: 'CHARGE_STATE_NOT_RECORDED' };
+  return {
+    state: STATES[record.state],
+    ...(record.transactionId ? { transaction_id: record.transactionId } : {}),
+    ...(record.refundId ? { refund_id: record.refundId } : {}),
+    ...(record.amount ? { amount: record.amount } : {}),
+  };
+}
+
+/** The key of a status or void call (required there) and the records to look in. */
+function keyAndRecords(request: KeyRequest, records: ChargeStore | null): [string, ChargeStore] {
+  const key = request.idempotency_key ?? '';
+  assertValidIdempotencyKey(key);
+  if (!records) throw new ChargeRecordsDisabled();
+  return [key, records];
+}
+
+/** GetChargeStatus: what is recorded under the key right now. */
+export async function chargeStatus(
+  request: KeyRequest,
+  records: ChargeStore | null,
+): Promise<ChargeStatusResponse> {
+  const [key, store] = keyAndRecords(request, records);
+  return statusOf(await fromStore(store.findByKey(key)));
+}
+
+/** VoidCharge: closes the key; afterwards no money is held under it and none can be taken. */
+export async function voidCharge(
+  request: KeyRequest,
+  records: ChargeStore | null,
+): Promise<ChargeStatusResponse> {
+  const [key, store] = keyAndRecords(request, records);
+  return statusOf(await fromStore(store.voidKey(key, refundIdOf)));
 }

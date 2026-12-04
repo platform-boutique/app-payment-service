@@ -16,6 +16,7 @@ export type PaymentReason =
   | 'idempotency_key_reused'
   | 'charge_voided'
   | 'charge_refunded'
+  | 'charge_records_disabled'
   | 'payment_store_unavailable'
   | 'internal_error';
 
@@ -124,6 +125,17 @@ export class ChargeRefunded extends PaymentError {
       status.FAILED_PRECONDITION,
       'charge_refunded',
       'the charge of this idempotency key was refunded; use a new key to charge again',
+    );
+  }
+}
+
+/** GetChargeStatus and VoidCharge on a service without a database: nothing can be concluded about any key. */
+export class ChargeRecordsDisabled extends PaymentError {
+  constructor() {
+    super(
+      status.FAILED_PRECONDITION,
+      'charge_records_disabled',
+      'this payment-service keeps no charge records (DATABASE_URL is not set)',
     );
   }
 }

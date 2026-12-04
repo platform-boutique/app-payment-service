@@ -5,6 +5,8 @@
 import path from 'path';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
+import { performance } from 'perf_hooks';
+import { Client } from 'pg';
 import { PostgresChargeStore } from '../../src/charge-store';
 import { Database } from '../../src/database';
 import { resolveDatabaseConfig } from '../../src/database-config';
@@ -15,6 +17,7 @@ import { paymentClient, type PaymentClient } from '../helpers/payment-client';
 import {
   describeWithPostgres,
   freezableProxy,
+  pause,
   query,
   startPostgres,
   type TestServer,
@@ -82,6 +85,21 @@ const count = async (url: string, key: string) =>
     )
   )[0].n;
 
+/** Resolves once some session of the database waits for a lock (monotonic bound). */
+async function blockedOnLock(url: string): Promise<void> {
+  const end = performance.now() + 15000;
+  for (;;) {
+    const [{ n }] = await query<{ n: number }>(
+      url,
+      `SELECT count(*)::integer AS n FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+    );
+    if (n > 0) return;
+    if (performance.now() > end) throw new Error('nothing waits for a lock');
+    await pause(50);
+  }
+}
+
 describeWithPostgres('idempotent charges (real Postgres)', () => {
   let server: TestServer;
 
@@ -143,6 +161,81 @@ describeWithPostgres('idempotent charges (real Postgres)', () => {
       await Promise.all(replicas.map((r) => r.stop()));
     }
   }, 60000);
+
+  it('VoidCharge racing with Charge over 3 replicas: never money held afterwards', async () => {
+    const url = await server.createDatabase();
+    const replicas = await Promise.all([replica(url), replica(url), replica(url)]);
+    try {
+      const seen = { voided: 0, refunded: 0 };
+      await Promise.all(
+        Array.from({ length: 90 }, async (_, i) => {
+          const key = `race-${i}`;
+          const charging = () =>
+            replicas[i % 3].client.charge(chargeRequest(key)).then(
+              (a) => ({ tx: a.transaction_id, refused: '' }),
+              (e: grpc.ServiceError) => ({ tx: '', refused: e.details }),
+            );
+          const voiding = () => replicas[(i + 1) % 3].client.voidCharge({ idempotency_key: key });
+          // every second key sends the void first
+          let c: Awaited<ReturnType<typeof charging>>;
+          let v: Awaited<ReturnType<typeof voiding>>;
+          if (i % 2 === 0) [c, v] = await Promise.all([charging(), voiding()]);
+          else [v, c] = await Promise.all([voiding(), charging()]);
+          const after = await replicas[(i + 2) % 3].client.getChargeStatus({
+            idempotency_key: key,
+          });
+          expect(after.state).toBe(v.state);
+          if (after.state === 'CHARGE_STATE_VOIDED') {
+            seen.voided++;
+            expect(c.refused).toMatch(/^charge_voided: /);
+          } else {
+            seen.refunded++;
+            expect(after.state).toBe('CHARGE_STATE_REFUNDED');
+            if (c.tx) expect(c.tx).toBe(after.transaction_id);
+            else expect(c.refused).toMatch(/^charge_refunded: /);
+          }
+          await expect(replicas[0].client.charge(chargeRequest(key))).rejects.toMatchObject({
+            code: grpc.status.FAILED_PRECONDITION,
+          });
+        }),
+      );
+      expect(seen.voided + seen.refunded).toBe(90);
+    } finally {
+      await Promise.all(replicas.map((r) => r.stop()));
+    }
+  }, 60000);
+
+  it.each([
+    ['commits', 'COMMIT', 'CHARGE_STATE_REFUNDED'],
+    ['is rolled back', 'ROLLBACK', 'CHARGE_STATE_VOIDED'],
+  ])(
+    'VoidCharge waits for a write of the key that is still uncommitted and then %s',
+    async (_, end, state) => {
+      const url = await server.createDatabase();
+      const r = await replica(url, { DB_TIMEOUT_MS: '20000' });
+      const writer = new Client({ connectionString: url });
+      await writer.connect();
+      try {
+        await writer.query('BEGIN');
+        await writer.query(
+          `INSERT INTO charges (idempotency_key, state, transaction_id, currency_code, amount_units, amount_nanos)
+           VALUES ('order-1', 'charged', 'tx-in-flight', 'USD', 25, 0)`,
+        );
+        const key = { idempotency_key: 'order-1' };
+        expect((await r.client.getChargeStatus(key)).state).toBe('CHARGE_STATE_NOT_RECORDED');
+        let answered = false;
+        const voiding = r.client.voidCharge(key, 30000).finally(() => (answered = true));
+        await blockedOnLock(url);
+        expect(answered).toBe(false);
+        await writer.query(end);
+        expect((await voiding).state).toBe(state);
+      } finally {
+        await writer.end();
+        await r.stop();
+      }
+    },
+    60000,
+  );
 
   it('the record outlives the process', async () => {
     const url = await server.createDatabase();

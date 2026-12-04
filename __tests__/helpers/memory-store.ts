@@ -33,4 +33,31 @@ export class MemoryStore implements ChargeStore {
     this.records.set(key, record);
     return { record, created: true };
   }
+
+  async voidKey(key: string, refundIdOf: (transactionId: string) => string) {
+    this.check();
+    const existing = this.records.get(key);
+    if (!existing) {
+      const voided: ChargeRecord = {
+        idempotencyKey: key,
+        state: 'voided',
+        transactionId: null,
+        amount: null,
+        refundId: null,
+      };
+      this.records.set(key, voided);
+      return voided;
+    }
+    return existing.state === 'charged' ? this.refunded(existing, refundIdOf) : existing;
+  }
+
+  private refunded(record: ChargeRecord, refundIdOf: (transactionId: string) => string) {
+    const next: ChargeRecord = {
+      ...record,
+      state: 'refunded',
+      refundId: refundIdOf(record.transactionId as string),
+    };
+    this.records.set(record.idempotencyKey, next);
+    return next;
+  }
 }

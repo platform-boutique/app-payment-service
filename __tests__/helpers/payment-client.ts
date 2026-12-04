@@ -8,8 +8,17 @@ export interface ChargeReply {
   idempotency_recorded: boolean;
 }
 
+export interface StatusReply {
+  state: string;
+  transaction_id: string;
+  refund_id: string;
+  amount: { currency_code: string; units: string; nanos: number } | null;
+}
+
 export interface PaymentClient {
   charge: (request: unknown, deadlineMs?: number) => Promise<ChargeReply>;
+  getChargeStatus: (request: unknown, deadlineMs?: number) => Promise<StatusReply>;
+  voidCharge: (request: unknown, deadlineMs?: number) => Promise<StatusReply>;
   close: () => void;
 }
 
@@ -37,6 +46,8 @@ export function paymentClient(address: string): PaymentClient {
       );
   return {
     charge: unary<ChargeReply>('charge'),
+    getChargeStatus: unary<StatusReply>('getChargeStatus'),
+    voidCharge: unary<StatusReply>('voidCharge'),
     close: () => raw.close(),
   };
 }
