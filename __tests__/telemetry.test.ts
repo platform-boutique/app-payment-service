@@ -64,6 +64,29 @@ describe('resolveTelemetryConfig() env matrix', () => {
     expect(c.profilingReason).toMatch(/^off/);
   });
 
+  it.each([
+    [undefined, true],
+    ['', true],
+    ['otlp', true],
+    ['console', true],
+    ['none', false],
+    [' NONE ', false],
+  ])('OTEL_LOGS_EXPORTER=%j -> logs pushed: %s', (value, pushed) => {
+    const c = resolveTelemetryConfig({
+      OTEL_EXPORTER_OTLP_ENDPOINT: EP,
+      OTEL_LOGS_EXPORTER: value,
+      PYROSCOPE_ADDR: PY,
+    });
+    expect(c.pushLogs).toBe(pushed);
+    expect(c.otlpEndpoint).toBe(EP);
+    expect(c.pyroscopeAddr).toBe(PY);
+    expect(c.telemetryReason.includes('logs not pushed')).toBe(!pushed);
+  });
+
+  it('with telemetry off no logs are pushed', () => {
+    expect(resolveTelemetryConfig({}).pushLogs).toBe(false);
+  });
+
   it('resource attributes and Pyroscope tags', () => {
     const c = resolveTelemetryConfig({ HOSTNAME: 'pod-1' });
     expect(resourceAttributes(c)).toEqual({
@@ -99,6 +122,7 @@ const TELEMETRY_VARS = [
   'ENABLE_TRACING',
   'PYROSCOPE_ADDR',
   'ENABLE_PROFILING',
+  'OTEL_LOGS_EXPORTER',
   'DEPLOYMENT_ENVIRONMENT',
   'SERVICE_VERSION',
 ];

@@ -24,8 +24,8 @@ const SERVICE_NAME = telemetryConfig.serviceName;
 function startSdk(endpoint: string): NodeSDK {
   const resource = resourceFromAttributes(resourceAttributes(telemetryConfig));
 
-  // All three signals are pushed over OTLP/gRPC to the collector (Alloy), which fans out
-  // to Tempo (traces), Mimir (metrics) and Loki (logs).
+  // Traces, metrics and (unless OTEL_LOGS_EXPORTER=none) logs are pushed over OTLP/gRPC to the collector (Alloy),
+  // which fans out to Tempo, Mimir and Loki.
   const nodeSdk = new NodeSDK({
     resource,
     spanProcessors: [new BatchSpanProcessor(new OTLPTraceExporter({ url: endpoint }))],
@@ -35,15 +35,19 @@ function startSdk(endpoint: string): NodeSDK {
         exportIntervalMillis: telemetryConfig.metricExportIntervalMs,
       }),
     ],
-    logRecordProcessors: [
-      new BatchLogRecordProcessor({ exporter: new OTLPLogExporter({ url: endpoint }) }),
-    ],
+    // An empty list, not an omitted option: without it the SDK builds an OTLP log exporter of its own.
+    logRecordProcessors: telemetryConfig.pushLogs
+      ? [new BatchLogRecordProcessor({ exporter: new OTLPLogExporter({ url: endpoint }) })]
+      : [],
     // PinoInstrumentation forwards pino records to the OTel logs pipeline (OTLP records carry the active span).
     // The trace_id/span_id on stdout come from the logger's own mixin (logger.ts), so the instrumentation's
     // log correlation (extra trace_flags field, duplicate keys) is switched off.
     instrumentations: [
       new GrpcInstrumentation(),
-      new PinoInstrumentation({ disableLogCorrelation: true }),
+      new PinoInstrumentation({
+        disableLogCorrelation: true,
+        disableLogSending: !telemetryConfig.pushLogs,
+      }),
     ],
   });
   // Started immediately on import — server.ts imports this module first, so the

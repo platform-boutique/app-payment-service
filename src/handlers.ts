@@ -13,6 +13,7 @@ import {
 import type { RefundRequest, RefundResponse } from './refund';
 import { PaymentError, PaymentStoreUnavailable, toGrpcError } from './errors';
 import type { Logger } from './logger';
+import { framesOf } from './redaction';
 import type { PaymentOutcome } from './metrics';
 
 /** Starts an RPC measurement; the returned function records the final status code. */
@@ -26,6 +27,41 @@ export interface HandlerDeps {
   records?: ChargeStore | null;
   /** Counts a finished Charge call by outcome; defaults to a no-op. */
   recordPaymentOutcome?: (outcome: PaymentOutcome) => void;
+}
+
+/**
+ * One line for a failed call. An expected failure is a warning with its reason; records that cannot be used are an
+ * error with the database's message; anything else is a bug: an error with the type and the stack frames, never the
+ * message of the exception (it could quote the request).
+ */
+function logFailure(
+  logger: Logger,
+  message: string,
+  fields: Record<string, unknown>,
+  err: unknown,
+): void {
+  const { code } = toGrpcError(err);
+  if (err instanceof PaymentError) {
+    const entry = { ...fields, reason: err.reason, grpc_code: code };
+    if (err instanceof PaymentStoreUnavailable) {
+      logger.error({ ...entry, error: err.detail }, message);
+    } else {
+      logger.warn({ ...entry, error: err.reason }, message);
+    }
+    return;
+  }
+  const errorName = err instanceof Error ? err.name : typeof err;
+  logger.error(
+    {
+      ...fields,
+      reason: 'internal_error',
+      grpc_code: code,
+      error_name: errorName,
+      error: errorName,
+      stack: framesOf(err),
+    },
+    `${message} unexpectedly`,
+  );
 }
 
 /**
@@ -70,29 +106,7 @@ export function makeHandlers({
       (err: unknown) => {
         const { code, message } = toGrpcError(err);
         recordPaymentOutcome(err instanceof PaymentError ? err.reason : 'internal_error');
-        if (err instanceof PaymentStoreUnavailable) {
-          logger.error(
-            { card, ...keyField, reason: err.reason, grpc_code: code, error: err.detail },
-            'Charge failed',
-          );
-        } else if (err instanceof PaymentError) {
-          logger.warn(
-            { card, ...keyField, reason: err.reason, grpc_code: code, error: err.reason },
-            'Charge failed',
-          );
-        } else {
-          const errorName = err instanceof Error ? err.name : typeof err;
-          logger.error(
-            {
-              card,
-              ...keyField,
-              grpc_code: code,
-              error_name: errorName,
-              error: errorName,
-            },
-            'Charge failed unexpectedly',
-          );
-        }
+        logFailure(logger, 'Charge failed', { card, ...keyField }, err);
         endMetrics(code);
         callback({ code, message });
       },
@@ -120,16 +134,7 @@ export function makeHandlers({
       },
       (err: unknown) => {
         const { code, message } = toGrpcError(err);
-        const fields = {
-          transaction_id: transactionId,
-          reason: err instanceof PaymentError ? err.reason : 'internal_error',
-          grpc_code: code,
-        };
-        if (err instanceof PaymentStoreUnavailable) {
-          logger.error({ ...fields, error: err.detail }, 'Refund failed');
-        } else {
-          logger.warn(fields, 'Refund failed');
-        }
+        logFailure(logger, 'Refund failed', { transaction_id: transactionId }, err);
         endMetrics(code);
         callback({ code, message });
       },
@@ -165,21 +170,7 @@ export function makeHandlers({
         },
         (err: unknown) => {
           const { code, message } = toGrpcError(err);
-          const fields = {
-            ...keyField,
-            reason: err instanceof PaymentError ? err.reason : 'internal_error',
-            grpc_code: code,
-          };
-          if (err instanceof PaymentStoreUnavailable) {
-            logger.error({ ...fields, error: err.detail }, `${method} failed`);
-          } else if (err instanceof PaymentError) {
-            logger.warn(fields, `${method} failed`);
-          } else {
-            logger.error(
-              { ...fields, error: err instanceof Error ? err.name : typeof err },
-              `${method} failed unexpectedly`,
-            );
-          }
+          logFailure(logger, `${method} failed`, keyField, err);
           endMetrics(code);
           callback({ code, message });
         },

@@ -6,6 +6,8 @@ import { hostname } from 'os';
  * - Traces, metrics and logs over OTLP are ON only if OTEL_EXPORTER_OTLP_ENDPOINT is a valid
  *   absolute http(s) URL. Empty or malformed means off (never a crash). OTEL_SDK_DISABLED=true
  *   (trimmed, any case) forces EVERYTHING off, profiling included.
+ * - OTEL_LOGS_EXPORTER=none (any case) stops the OTLP LOG push only: the logs stay on stdout; traces, metrics and
+ *   profiles are unchanged. Other values change nothing.
  * - Profiling (Pyroscope) is ON only if PYROSCOPE_ADDR is a valid absolute http(s) URL and
  *   ENABLE_PROFILING is not 0. There is no default address; ENABLE_PROFILING=1 alone starts nothing.
  *
@@ -22,6 +24,8 @@ export interface TelemetryConfig {
   instanceId: string;
   /** OTLP/gRPC endpoint, or null when telemetry is off. */
   otlpEndpoint: string | null;
+  /** false: OTLP is on but log records are not pushed (OTEL_LOGS_EXPORTER=none). */
+  pushLogs: boolean;
   /** Pyroscope server address, or null when profiling is off. */
   pyroscopeAddr: string | null;
   metricExportIntervalMs: number;
@@ -68,6 +72,11 @@ export function resolveTelemetryConfig(env: Env): TelemetryConfig {
     telemetryReason = `on: ${endpoint}`;
   }
 
+  const logsOff = (env.OTEL_LOGS_EXPORTER ?? '')
+    .split(',')
+    .some((exporter) => exporter.trim().toLowerCase() === 'none');
+  if (otlpEndpoint && logsOff) telemetryReason += ' (logs not pushed: OTEL_LOGS_EXPORTER=none)';
+
   const pyro = nonEmpty(env.PYROSCOPE_ADDR);
   let pyroscopeAddr: string | null = null;
   let profilingReason: string;
@@ -92,6 +101,7 @@ export function resolveTelemetryConfig(env: Env): TelemetryConfig {
     deploymentEnvironment: nonEmpty(env.DEPLOYMENT_ENVIRONMENT) ?? 'local',
     instanceId: nonEmpty(env.HOSTNAME) ?? hostname(),
     otlpEndpoint,
+    pushLogs: otlpEndpoint !== null && !logsOff,
     pyroscopeAddr,
     metricExportIntervalMs: Number.isFinite(interval) && interval > 0 ? interval : 15000,
     telemetryReason,
