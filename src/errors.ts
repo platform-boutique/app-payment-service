@@ -13,6 +13,10 @@ export type PaymentReason =
   | 'insufficient_funds'
   | 'processing_error'
   | 'invalid_request'
+  | 'idempotency_key_reused'
+  | 'charge_voided'
+  | 'charge_refunded'
+  | 'payment_store_unavailable'
   | 'internal_error';
 
 /** A known payment failure with its gRPC status code and reason. */
@@ -91,6 +95,50 @@ export class ProcessingError extends PaymentError {
 export class InvalidRequest extends PaymentError {
   constructor(detail: string) {
     super(status.INVALID_ARGUMENT, 'invalid_request', detail);
+  }
+}
+
+export class IdempotencyKeyReused extends PaymentError {
+  constructor() {
+    super(
+      status.ALREADY_EXISTS,
+      'idempotency_key_reused',
+      'this idempotency key was used for a charge of a different amount',
+    );
+  }
+}
+
+export class ChargeVoided extends PaymentError {
+  constructor() {
+    super(
+      status.FAILED_PRECONDITION,
+      'charge_voided',
+      'this idempotency key was voided; nothing can be charged under it',
+    );
+  }
+}
+
+export class ChargeRefunded extends PaymentError {
+  constructor() {
+    super(
+      status.FAILED_PRECONDITION,
+      'charge_refunded',
+      'the charge of this idempotency key was refunded; use a new key to charge again',
+    );
+  }
+}
+
+/** The records cannot be used. Whether anything was written is unknown to the caller. */
+export class PaymentStoreUnavailable extends PaymentError {
+  constructor(
+    /** For the log only, never sent to the caller. */
+    readonly detail: string,
+  ) {
+    super(
+      status.UNAVAILABLE,
+      'payment_store_unavailable',
+      'The payment records are not available; the outcome of this call is unknown',
+    );
   }
 }
 

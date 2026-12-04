@@ -14,6 +14,7 @@ import { makeHandlers } from './handlers';
 import { addReflection } from './reflection';
 import { createHealth, createShutdown, drainTimeoutFromEnv } from './lifecycle';
 import { systemClock } from './clock';
+import { PostgresChargeStore } from './charge-store';
 import { Database } from './database';
 import { resolveDatabaseConfig, type DatabaseConfig } from './database-config';
 import { waitForSchema } from './schema-wait';
@@ -49,13 +50,7 @@ const paymentProto = (grpc.loadPackageDefinition(paymentDefinition) as any).hips
 const healthProto = (grpc.loadPackageDefinition(healthDefinition) as any).grpc.health.v1;
 
 // ---------------------------------------------------------------------------
-// gRPC handlers (src/handlers.ts)
-// ---------------------------------------------------------------------------
-
-const handlers = makeHandlers({ logger, startRpcMetrics, recordPaymentOutcome });
-
-// ---------------------------------------------------------------------------
-// Database (charge records). Without DATABASE_URL there is none.
+// Database (charge records) and gRPC handlers (src/handlers.ts). Without DATABASE_URL there are no records.
 // ---------------------------------------------------------------------------
 
 function databaseConfig(): DatabaseConfig | null {
@@ -72,6 +67,8 @@ const database = dbConfig
   ? new Database(dbConfig, (error) => logger.warn({ error }, 'Database connection lost'))
   : null;
 if (database) observeDatabasePool(() => database.stats());
+const records = database ? new PostgresChargeStore(database) : null;
+const handlers = makeHandlers({ logger, startRpcMetrics, recordPaymentOutcome, records });
 
 // With a database the service is NOT_SERVING until the schema is ready, so that a rollout does not replace working
 // pods by pods that cannot reach it. A later database outage does not change it (calls without records still work).
@@ -122,7 +119,11 @@ function main(): void {
       },
       'starting',
     );
-    if (database) void prepareDatabase(database);
+    if (database) {
+      void prepareDatabase(database);
+    } else {
+      logger.warn('DATABASE_URL is not set: idempotency keys are accepted but not recorded');
+    }
   });
 
   // SIGTERM/SIGINT: health -> NOT_SERVING, wait for in-flight calls (tryShutdown, bounded),

@@ -25,10 +25,18 @@ message CreditCardInfo {
 message ChargeRequest {
   Money amount = 1;
   CreditCardInfo credit_card = 2;
+  // Optional (additive). Empty = none: the call behaves as it always has. With a key the service charges at most
+  // once per key: a repeat with the same amount answers the original transaction_id, another amount is refused with
+  // ALREADY_EXISTS "idempotency_key_reused". 1-128 characters of A-Z a-z 0-9 . _ : - ; it is stored and logged, so
+  // never a session token or personal data. A failed call records nothing.
+  string idempotency_key = 3;
 }
 
 message ChargeResponse {
   string transaction_id = 1;
+  // true only when the charge is stored under the request's idempotency_key. false for a call without a key and on
+  // a service without a database: a repeat of that call charges again.
+  bool idempotency_recorded = 2;
 }
 
 message RefundRequest {

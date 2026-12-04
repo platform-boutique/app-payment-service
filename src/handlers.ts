@@ -1,13 +1,10 @@
 import * as grpc from '@grpc/grpc-js';
-import {
-  charge,
-  maskCard,
-  type ChargeDeps,
-  type ChargeRequest,
-  type ChargeResponse,
-} from './charge';
+import { maskCard, type ChargeDeps, type ChargeRequest, type ChargeResponse } from './charge';
+import type { ChargeStore } from './charge-store';
+import { isValidIdempotencyKey } from './idempotency-key';
+import { processCharge } from './payments';
 import { refund, type RefundRequest, type RefundResponse } from './refund';
-import { PaymentError, toGrpcError } from './errors';
+import { PaymentError, PaymentStoreUnavailable, toGrpcError } from './errors';
 import type { Logger } from './logger';
 import type { PaymentOutcome } from './metrics';
 
@@ -18,6 +15,8 @@ export interface HandlerDeps {
   logger: Logger;
   startRpcMetrics: StartRpcMetrics;
   chargeDeps?: ChargeDeps;
+  /** The charge records; null or absent without a database. */
+  records?: ChargeStore | null;
   /** Counts a finished Charge call by outcome; defaults to a no-op. */
   recordPaymentOutcome?: (outcome: PaymentOutcome) => void;
 }
@@ -31,6 +30,7 @@ export function makeHandlers({
   logger,
   startRpcMetrics,
   chargeDeps,
+  records = null,
   recordPaymentOutcome = () => undefined,
 }: HandlerDeps) {
   function chargeHandler(
@@ -43,20 +43,34 @@ export function makeHandlers({
     const amount = req.amount
       ? { currency: req.amount.currency_code, units: req.amount.units, nanos: req.amount.nanos }
       : undefined;
-    logger.info({ card, amount }, 'PaymentService#Charge invoked');
+    // A key that does not pass the check is not written to the log.
+    const key = req.idempotency_key && isValidIdempotencyKey(req.idempotency_key);
+    const keyField = key ? { idempotency_key: req.idempotency_key } : {};
+    logger.info({ card, amount, ...keyField }, 'PaymentService#Charge invoked');
 
-    charge(req, { logger, ...chargeDeps }).then(
-      (response) => {
+    processCharge(req, records, { logger, ...chargeDeps }).then(
+      ({ response, replayed }) => {
+        if (replayed) {
+          logger.info(
+            { ...keyField, transaction_id: response.transaction_id },
+            'Charge replayed, nothing new was charged',
+          );
+        }
         endMetrics(grpc.status.OK);
-        recordPaymentOutcome('success');
+        recordPaymentOutcome(replayed ? 'replayed' : 'success');
         callback(null, response);
       },
       (err: unknown) => {
         const { code, message } = toGrpcError(err);
         recordPaymentOutcome(err instanceof PaymentError ? err.reason : 'internal_error');
-        if (err instanceof PaymentError) {
+        if (err instanceof PaymentStoreUnavailable) {
+          logger.error(
+            { card, ...keyField, reason: err.reason, grpc_code: code, error: err.detail },
+            'Charge failed',
+          );
+        } else if (err instanceof PaymentError) {
           logger.warn(
-            { card, reason: err.reason, grpc_code: code, error: err.reason },
+            { card, ...keyField, reason: err.reason, grpc_code: code, error: err.reason },
             'Charge failed',
           );
         } else {
@@ -64,6 +78,7 @@ export function makeHandlers({
           logger.error(
             {
               card,
+              ...keyField,
               grpc_code: code,
               error_name: errorName,
               error: errorName,
