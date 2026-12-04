@@ -1,6 +1,7 @@
 import './fatal'; // first: uncaught errors, also while loading, are one JSON line
 import {
   flushTelemetry,
+  observeDatabasePool,
   recordPaymentOutcome,
   startRpcMetrics,
   telemetryConfig,
@@ -12,6 +13,10 @@ import { createLogger } from './logger';
 import { makeHandlers } from './handlers';
 import { addReflection } from './reflection';
 import { createHealth, createShutdown, drainTimeoutFromEnv } from './lifecycle';
+import { systemClock } from './clock';
+import { Database } from './database';
+import { resolveDatabaseConfig, type DatabaseConfig } from './database-config';
+import { waitForSchema } from './schema-wait';
 
 // ---------------------------------------------------------------------------
 // Logger
@@ -49,7 +54,46 @@ const healthProto = (grpc.loadPackageDefinition(healthDefinition) as any).grpc.h
 
 const handlers = makeHandlers({ logger, startRpcMetrics, recordPaymentOutcome });
 
-const health = createHealth();
+// ---------------------------------------------------------------------------
+// Database (charge records). Without DATABASE_URL there is none.
+// ---------------------------------------------------------------------------
+
+function databaseConfig(): DatabaseConfig | null {
+  try {
+    return resolveDatabaseConfig(process.env);
+  } catch (err) {
+    logger.error({ error: err }, 'startup failed');
+    process.exit(1);
+  }
+}
+
+const dbConfig = databaseConfig();
+const database = dbConfig
+  ? new Database(dbConfig, (error) => logger.warn({ error }, 'Database connection lost'))
+  : null;
+if (database) observeDatabasePool(() => database.stats());
+
+// With a database the service is NOT_SERVING until the schema is ready, so that a rollout does not replace working
+// pods by pods that cannot reach it. A later database outage does not change it (calls without records still work).
+const health = createHealth(database === null);
+let stopping = false;
+
+async function prepareDatabase(db: Database): Promise<void> {
+  try {
+    const version = await waitForSchema({
+      migrate: () => db.migrate(),
+      logger,
+      clock: systemClock,
+      isStopping: () => stopping,
+    });
+    if (version === null || stopping) return;
+    health.setServing(true);
+    logger.info({ schema_version: version }, 'Database ready');
+  } catch (err) {
+    logger.error({ error: err }, 'startup failed');
+    process.exit(1);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Bootstrap
@@ -74,9 +118,11 @@ function main(): void {
         port: boundPort,
         telemetry: telemetryConfig.telemetryReason,
         profiling: telemetryConfig.profilingReason,
+        database: dbConfig ? dbConfig.description : 'off: no DATABASE_URL',
       },
       'starting',
     );
+    if (database) void prepareDatabase(database);
   });
 
   // SIGTERM/SIGINT: health -> NOT_SERVING, wait for in-flight calls (tryShutdown, bounded),
@@ -84,13 +130,18 @@ function main(): void {
   const shutdown = createShutdown({
     server,
     health,
+    closeDatabase: database ? () => database.close() : undefined,
     flushTelemetry,
     exit: process.exit,
     logger,
     drainTimeoutMs: drainTimeoutFromEnv(),
   });
-  process.once('SIGTERM', () => void shutdown());
-  process.once('SIGINT', () => void shutdown());
+  const stop = () => {
+    stopping = true;
+    void shutdown();
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
 }
 
 main();

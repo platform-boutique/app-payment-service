@@ -13,7 +13,8 @@ import { monitorEventLoopDelay } from 'perf_hooks';
 import Pyroscope from '@pyroscope/nodejs';
 
 import { pyroscopeTags, resolveTelemetryConfig, resourceAttributes } from './telemetry-config';
-import { createPaymentOutcomeCounter, registerBuildInfo } from './metrics';
+import { createPaymentOutcomeCounter, registerBuildInfo, registerPoolMetrics } from './metrics';
+import type { PoolStats } from './database';
 
 // Telemetry contract: see telemetry-config.ts. With nothing set, no SDK and no
 // profiler start, so the service makes no outbound connections.
@@ -67,6 +68,10 @@ const meter = api.metrics.getMeter('payment-service-grpc');
 const runtimeMeter = api.metrics.getMeter('payment-service-runtime');
 
 registerBuildInfo(runtimeMeter, telemetryConfig);
+
+/** Exports the statistics of the database pool as db_pool_* metrics. */
+export const observeDatabasePool = (stats: () => PoolStats): void =>
+  registerPoolMetrics(runtimeMeter, stats);
 
 /** Counts a finished Charge call by outcome (payment_charges_total{outcome}). */
 export const recordPaymentOutcome = createPaymentOutcomeCounter(meter);

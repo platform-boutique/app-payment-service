@@ -1,7 +1,7 @@
 import type * as grpc from '@grpc/grpc-js';
 import type { Logger } from './logger';
 
-/** The standard gRPC health service state: SERVING until shutdown starts. */
+/** The standard gRPC health service state: SERVING (with a database: once the schema is ready) until shutdown starts. */
 export interface Health {
   check: (
     call: grpc.ServerUnaryCall<unknown, unknown>,
@@ -11,8 +11,8 @@ export interface Health {
   isServing: () => boolean;
 }
 
-export function createHealth(): Health {
-  let serving = true;
+export function createHealth(initiallyServing = true): Health {
+  let serving = initiallyServing;
   return {
     check: (_call, callback) => callback(null, { status: serving ? 'SERVING' : 'NOT_SERVING' }),
     setServing: (value) => {
@@ -35,6 +35,8 @@ export function drainTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): numbe
 export interface ShutdownOptions {
   server: Pick<grpc.Server, 'tryShutdown' | 'forceShutdown'>;
   health: Pick<Health, 'setServing'>;
+  /** Bounded close of the database pool, after the calls that use it have finished. */
+  closeDatabase?: () => Promise<void>;
   /** Bounded telemetry flush (telemetry.flushTelemetry). */
   flushTelemetry: () => Promise<void>;
   exit: (code: number) => void;
@@ -60,6 +62,7 @@ export function createShutdown(opts: ShutdownOptions): () => Promise<void> {
 async function run({
   server,
   health,
+  closeDatabase,
   flushTelemetry,
   exit,
   logger,
@@ -90,6 +93,7 @@ async function run({
     logger.info('Shutdown: all in-flight calls finished');
   }
 
+  await closeDatabase?.();
   await flushTelemetry();
   exit(0);
 }

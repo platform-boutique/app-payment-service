@@ -1,4 +1,5 @@
 import type { Meter } from '@opentelemetry/api';
+import type { PoolStats } from './database';
 import type { PaymentReason } from './errors';
 
 /** What the build_info gauge reports (CODE-06): all three come from the environment, see telemetry-config.ts. */
@@ -20,6 +21,29 @@ export function registerBuildInfo(meter: Meter, info: BuildInfo): void {
       description: 'Build information of the running service, always 1',
     })
     .addCallback((obs) => obs.observe(1, attributes));
+}
+
+/** db_pool_connections{state} and friends (OBS-20, DB pool stats); same names as the Go services. */
+export function registerPoolMetrics(meter: Meter, stats: () => PoolStats): void {
+  meter
+    .createObservableGauge('db_pool_connections', {
+      description: 'Connections of the database pool by state (acquired = in use, idle)',
+    })
+    .addCallback((obs) => {
+      const s = stats();
+      obs.observe(s.inUse, { state: 'acquired' });
+      obs.observe(s.idle, { state: 'idle' });
+    });
+  meter
+    .createObservableGauge('db_pool_connections_max', {
+      description: 'Configured maximum number of connections of the database pool',
+    })
+    .addCallback((obs) => obs.observe(stats().max));
+  meter
+    .createObservableGauge('db_pool_pending_acquires', {
+      description: 'Requests waiting for a connection of the database pool',
+    })
+    .addCallback((obs) => obs.observe(stats().waiting));
 }
 
 /** Outcome label of the payments counter: "success" or the PaymentReason of the failure (bounded set). */

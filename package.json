@@ -12,7 +12,8 @@
     "format:check": "prettier --check src",
     "typecheck": "tsc --noEmit",
     "test": "jest",
-    "test:ci": "jest --ci --runInBand"
+    "test:ci": "jest --ci --runInBand",
+    "test:integration": "PG_INTEGRATION=1 jest --ci --runInBand __tests__/integration"
   },
   "license": "Apache-2.0",
   "dependencies": {
@@ -32,6 +33,7 @@
     "@opentelemetry/sdk-trace-base": "^2.12.0",
     "@opentelemetry/semantic-conventions": "^1.43.0",
     "@pyroscope/nodejs": "^0.6.5",
+    "pg": "^8.23.1",
     "pino": "^9.0.0",
     "simple-card-validator": "^1.1.0",
     "uuid": "^11.1.1"
@@ -40,6 +42,7 @@
     "@opentelemetry/context-async-hooks": "2.12.0",
     "@types/jest": "^29.5.0",
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
     "@typescript-eslint/eslint-plugin": "^7.0.0",
     "@typescript-eslint/parser": "^7.0.0",
     "eslint": "^8.57.0",
