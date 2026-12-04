@@ -9,6 +9,8 @@ export function gatedStore(inner: ChargeStore) {
   const store: ChargeStore = {
     findByKey: (key) => inner.findByKey(key),
     voidKey: (key, refundIdOf) => inner.voidKey(key, refundIdOf),
+    findByTransaction: (tx) => inner.findByTransaction(tx),
+    markRefunded: (tx, refundIdOf) => inner.markRefunded(tx, refundIdOf),
     insertCharge: async (key: string, amount: RecordedAmount, transactionId: string) => {
       arrived();
       await gate;

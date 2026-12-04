@@ -17,6 +17,7 @@ export type PaymentReason =
   | 'charge_voided'
   | 'charge_refunded'
   | 'charge_records_disabled'
+  | 'refund_amount_mismatch'
   | 'payment_store_unavailable'
   | 'internal_error';
 
@@ -136,6 +137,17 @@ export class ChargeRecordsDisabled extends PaymentError {
       status.FAILED_PRECONDITION,
       'charge_records_disabled',
       'this payment-service keeps no charge records (DATABASE_URL is not set)',
+    );
+  }
+}
+
+/** A recorded charge is refunded in full or not at all. */
+export class RefundAmountMismatch extends PaymentError {
+  constructor() {
+    super(
+      status.FAILED_PRECONDITION,
+      'refund_amount_mismatch',
+      'the refund amount is not the amount that was charged',
     );
   }
 }

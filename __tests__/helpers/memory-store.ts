@@ -51,6 +51,17 @@ export class MemoryStore implements ChargeStore {
     return existing.state === 'charged' ? this.refunded(existing, refundIdOf) : existing;
   }
 
+  async findByTransaction(transactionId: string) {
+    this.check();
+    return [...this.records.values()].find((r) => r.transactionId === transactionId) ?? null;
+  }
+
+  async markRefunded(transactionId: string, refundIdOf: (transactionId: string) => string) {
+    const record = await this.findByTransaction(transactionId);
+    if (!record) throw new Error('a charge record disappeared');
+    return record.state === 'charged' ? this.refunded(record, refundIdOf) : record;
+  }
+
   private refunded(record: ChargeRecord, refundIdOf: (transactionId: string) => string) {
     const next: ChargeRecord = {
       ...record,

@@ -5,7 +5,9 @@ package hipstershop;
 service PaymentService {
   rpc Charge(ChargeRequest) returns (ChargeResponse) {}
   // Simulated refund of an earlier charge (additive). Idempotent: the same
-  // transaction_id always returns the same refund_id.
+  // transaction_id always returns the same refund_id. A charge that was made with an idempotency key is recorded:
+  // its refund is in full (amount absent or equal to what was charged, else FAILED_PRECONDITION
+  // "refund_amount_mismatch") and shows in GetChargeStatus. A transaction_id without a record is accepted unchecked.
   rpc Refund(RefundRequest) returns (RefundResponse) {}
   // What is recorded under an idempotency key (additive, read only). CHARGE_STATE_NOT_RECORDED is NOT final: a
   // Charge sent earlier may still be on its way. To close a key use VoidCharge.

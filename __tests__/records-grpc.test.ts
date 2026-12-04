@@ -165,3 +165,20 @@ describe('GetChargeStatus and VoidCharge over gRPC', () => {
     });
   });
 });
+
+describe('Refund of a recorded charge over gRPC', () => {
+  it('without an amount refunds in full; a wrong amount is FAILED_PRECONDITION', async () => {
+    const { transaction_id } = await client.charge(chargeRequest('order-1'));
+    await expect(
+      client.refund({ transaction_id, amount: { currency_code: 'USD', units: 1, nanos: 0 } }),
+    ).rejects.toMatchObject({
+      code: grpc.status.FAILED_PRECONDITION,
+      details: expect.stringMatching(/^refund_amount_mismatch: /),
+    });
+    const { refund_id } = await client.refund({ transaction_id });
+    expect(await client.getChargeStatus({ idempotency_key: 'order-1' })).toMatchObject({
+      state: 'CHARGE_STATE_REFUNDED',
+      refund_id,
+    });
+  });
+});

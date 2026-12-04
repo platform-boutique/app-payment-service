@@ -71,6 +71,18 @@ export function storeContract(store: () => ChargeStore): void {
     expect(await store().findByKey(key)).toEqual(results[0]);
   });
 
+  it('finds a charge by its transaction and marks it refunded once', async () => {
+    const key = newKey();
+    const tx = randomUUID();
+    expect(await store().findByTransaction(tx)).toBeNull();
+    await store().insertCharge(key, AMOUNT, tx);
+    expect((await store().findByTransaction(tx))?.idempotencyKey).toBe(key);
+    const first = await store().markRefunded(tx, refundIdOf);
+    const second = await store().markRefunded(tx, () => 'another id');
+    expect(first).toMatchObject({ state: 'refunded', refundId: refundIdOf(tx), amount: AMOUNT });
+    expect(second).toEqual(first);
+  });
+
   it('keeps an int64 amount exactly', async () => {
     const key = newKey();
     const amount = { currency_code: 'JPY', units: '9223372036854775807', nanos: 999999999 };

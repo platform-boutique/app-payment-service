@@ -19,11 +19,11 @@ export const refundIdOf = (transactionId: string): string =>
   uuidv5(transactionId, REFUND_NAMESPACE);
 
 /**
- * Simulated refund. Nothing is stored and the transaction is not looked up
- * (the service keeps no state): any non-empty transaction id is accepted.
- * The refund id is a UUID v5 of the transaction id, so retries are
- * idempotent: the same transaction id always gets the same refund id,
- * whatever the amount.
+ * The checks and the answer of a simulated refund. This function looks nothing
+ * up (payments.ts does, for charges that are recorded): any non-empty
+ * transaction id is accepted. The refund id is a UUID v5 of the transaction id,
+ * so retries are idempotent: the same transaction id always gets the same
+ * refund id.
  */
 export function refund(request: RefundRequest): RefundResponse {
   const transactionId = (request.transaction_id ?? '').trim();

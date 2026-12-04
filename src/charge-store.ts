@@ -42,6 +42,13 @@ export interface ChargeStore {
    * be inserted any more) or `refunded` (there was a charge). Waits for an uncommitted insert of the same key.
    */
   voidKey(key: string, refundIdOf: (transactionId: string) => string): Promise<ChargeRecord>;
+  /** The record of a transaction; null for a charge made without a key (or never made). */
+  findByTransaction(transactionId: string): Promise<ChargeRecord | null>;
+  /** Marks the recorded charge of a transaction refunded (no change if it already is) and returns the record. */
+  markRefunded(
+    transactionId: string,
+    refundIdOf: (transactionId: string) => string,
+  ): Promise<ChargeRecord>;
 }
 
 interface Row {
@@ -127,6 +134,17 @@ export class PostgresChargeStore implements ChargeStore {
       if (existing.state !== 'charged') return existing;
       return markRefunded(db, existing.transactionId as string, refundIdOf);
     });
+  }
+
+  findByTransaction(transactionId: string): Promise<ChargeRecord | null> {
+    return this.database.run((db) => selectOne(db, 'transaction_id', transactionId));
+  }
+
+  markRefunded(
+    transactionId: string,
+    refundIdOf: (transactionId: string) => string,
+  ): Promise<ChargeRecord> {
+    return this.database.run((db) => markRefunded(db, transactionId, refundIdOf));
   }
 }
 

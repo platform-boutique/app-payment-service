@@ -237,6 +237,26 @@ describeWithPostgres('idempotent charges (real Postgres)', () => {
     60000,
   );
 
+  it('concurrent refunds of one recorded charge over 3 replicas give one refund', async () => {
+    const url = await server.createDatabase();
+    const replicas = await Promise.all([replica(url), replica(url), replica(url)]);
+    try {
+      const request = chargeRequest('order-1');
+      const { transaction_id } = await replicas[0].client.charge(request);
+      const answers = await Promise.all(
+        Array.from({ length: 30 }, (_, i) =>
+          replicas[i % 3].client.refund({ transaction_id, amount: request.amount }),
+        ),
+      );
+      expect(new Set(answers.map((a) => a.refund_id)).size).toBe(1);
+      expect(
+        await replicas[1].client.getChargeStatus({ idempotency_key: 'order-1' }),
+      ).toMatchObject({ state: 'CHARGE_STATE_REFUNDED', refund_id: answers[0].refund_id });
+    } finally {
+      await Promise.all(replicas.map((r) => r.stop()));
+    }
+  }, 60000);
+
   it('the record outlives the process', async () => {
     const url = await server.createDatabase();
     const first = await replica(url);

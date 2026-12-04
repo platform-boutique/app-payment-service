@@ -5,11 +5,12 @@ import { isValidIdempotencyKey } from './idempotency-key';
 import {
   chargeStatus,
   processCharge,
+  processRefund,
   voidCharge,
   type ChargeStatusResponse,
   type KeyRequest,
 } from './payments';
-import { refund, type RefundRequest, type RefundResponse } from './refund';
+import type { RefundRequest, RefundResponse } from './refund';
 import { PaymentError, PaymentStoreUnavailable, toGrpcError } from './errors';
 import type { Logger } from './logger';
 import type { PaymentOutcome } from './metrics';
@@ -104,27 +105,35 @@ export function makeHandlers({
   ): void {
     const endMetrics = startRpcMetrics('Refund');
     const { transaction_id: transactionId } = call.request;
-    try {
-      const response = refund(call.request);
-      logger.info(
-        { transaction_id: transactionId, refund_id: response.refund_id },
-        'Refund processed',
-      );
-      endMetrics(grpc.status.OK);
-      callback(null, response);
-    } catch (err: unknown) {
-      const { code, message } = toGrpcError(err);
-      logger.warn(
-        {
+    processRefund(call.request, records).then(
+      ({ response, idempotencyKey }) => {
+        logger.info(
+          {
+            transaction_id: transactionId,
+            refund_id: response.refund_id,
+            ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+          },
+          'Refund processed',
+        );
+        endMetrics(grpc.status.OK);
+        callback(null, response);
+      },
+      (err: unknown) => {
+        const { code, message } = toGrpcError(err);
+        const fields = {
           transaction_id: transactionId,
           reason: err instanceof PaymentError ? err.reason : 'internal_error',
           grpc_code: code,
-        },
-        'Refund failed',
-      );
-      endMetrics(code);
-      callback({ code, message });
-    }
+        };
+        if (err instanceof PaymentStoreUnavailable) {
+          logger.error({ ...fields, error: err.detail }, 'Refund failed');
+        } else {
+          logger.warn(fields, 'Refund failed');
+        }
+        endMetrics(code);
+        callback({ code, message });
+      },
+    );
   }
 
   /** GetChargeStatus and VoidCharge: both take a key and answer what is recorded under it. */

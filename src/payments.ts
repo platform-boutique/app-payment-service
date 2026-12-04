@@ -20,10 +20,11 @@ import {
   IdempotencyKeyReused,
   InvalidRequest,
   PaymentStoreUnavailable,
+  RefundAmountMismatch,
 } from './errors';
 import { assertValidIdempotencyKey } from './idempotency-key';
 import { assertValidMoney, type Money } from './money';
-import { refundIdOf } from './refund';
+import { refund, refundIdOf, type RefundRequest, type RefundResponse } from './refund';
 
 export interface ChargeResult {
   response: ChargeResponse;
@@ -160,4 +161,37 @@ export async function voidCharge(
 ): Promise<ChargeStatusResponse> {
   const [key, store] = keyAndRecords(request, records);
   return statusOf(await fromStore(store.voidKey(key, refundIdOf)));
+}
+
+export interface RefundResult {
+  response: RefundResponse;
+  /** The key of the recorded charge that is now marked refunded; absent when the transaction has no record. */
+  idempotencyKey?: string;
+}
+
+/**
+ * Refund. A transaction with a record is refunded in full (an amount, if given, must be the charged one) and the
+ * record says so afterwards. A transaction without a record (a charge made without a key, or before there were
+ * records) is accepted as it always was. Idempotent either way: one refund id per transaction.
+ */
+export async function processRefund(
+  request: RefundRequest,
+  records: ChargeStore | null,
+): Promise<RefundResult> {
+  const response = refund(request); // validates; the id depends on the transaction id alone
+  if (!records) return { response };
+  const transactionId = request.transaction_id.trim();
+  const record = await fromStore(records.findByTransaction(transactionId));
+  if (!record) return { response };
+  const amount = request.amount;
+  if (amount) {
+    const asked = {
+      currency_code: amount.currency_code,
+      units: BigInt(amount.units ?? 0).toString(),
+      nanos: amount.nanos ?? 0,
+    };
+    if (!record.amount || !sameAmount(record.amount, asked)) throw new RefundAmountMismatch();
+  }
+  await fromStore(records.markRefunded(transactionId, refundIdOf));
+  return { response, idempotencyKey: record.idempotencyKey };
 }

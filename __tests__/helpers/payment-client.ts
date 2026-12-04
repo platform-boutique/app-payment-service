@@ -19,6 +19,7 @@ export interface PaymentClient {
   charge: (request: unknown, deadlineMs?: number) => Promise<ChargeReply>;
   getChargeStatus: (request: unknown, deadlineMs?: number) => Promise<StatusReply>;
   voidCharge: (request: unknown, deadlineMs?: number) => Promise<StatusReply>;
+  refund: (request: unknown, deadlineMs?: number) => Promise<{ refund_id: string }>;
   close: () => void;
 }
 
@@ -48,6 +49,7 @@ export function paymentClient(address: string): PaymentClient {
     charge: unary<ChargeReply>('charge'),
     getChargeStatus: unary<StatusReply>('getChargeStatus'),
     voidCharge: unary<StatusReply>('voidCharge'),
+    refund: unary<{ refund_id: string }>('refund'),
     close: () => raw.close(),
   };
 }
