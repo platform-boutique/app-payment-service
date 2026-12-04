@@ -194,8 +194,8 @@ Multi-stage [`Dockerfile`](Dockerfile):
 - **Entrypoint:** `node dist/server.js` (working dir `/app`).
 - **User:** numeric `USER 10001:10001` (`appuser`/`appgroup`, created with these fixed ids; `id` in the container prints `uid=10001(appuser) gid=10001(appgroup)`). Build args `SERVICE_VERSION` (default `dev`) and `SERVICE_COMMIT` (default `unknown`) set the OCI labels `version`/`revision` (plus `source`, `licenses=Apache-2.0`) and the ENV of the same names.
 - **EXPOSE:** `50051` only.
-- **Docker `HEALTHCHECK`:** `grpc-js` client to `localhost:$PORT`. It uses `process.env.PORT || 50051`, the same default as the server (fixed in 719ce3d; the probe command was run against the server, the image itself was not rebuilt). Kubernetes ignores it.
-- **Image size:** content size 72.5 MB (328 MB unpacked on disk), measured 2026-11-22.
+- **Docker `HEALTHCHECK`:** `grpc-js` client to `localhost:$PORT`. It uses `process.env.PORT || 50051`, the same default as the server (`healthy` on the image built on 2026-12-04). Kubernetes ignores it.
+- **Image size:** content size 73.1 MB (331 MB unpacked on disk), measured 2026-12-04.
 
 ## Kubernetes deployment notes
 
@@ -327,25 +327,28 @@ grpcurl -plaintext -proto proto/health.proto localhost:50051 grpc.health.v1.Heal
 
 ## Develop
 
-Requirements: Node.js 22 (`.nvmrc`; the table below was produced on 2026-11-22 on the host's Node 24.14.0 after `npm ci --ignore-scripts` and again in the CI image `node:22.22.2-alpine3.23`), Docker for the image, Python 3.12 for the docs check. The commands below are the ones the shared pipeline (`platform-demo-workflows`, `service-ci-node`) runs, so a failure can be reproduced without pushing. `Running locally` above has the run commands.
+Requirements: Node.js 22 (`.nvmrc`; the table below was produced on 2026-12-04 on the host's Node 24.14.0 after `npm ci --ignore-scripts` and again in the CI image `node:22.22.2-alpine3.23`), Docker for the image, Python 3.12 for the docs check. The commands below are the ones the shared pipeline (`platform-demo-workflows`, `service-ci-node`) runs, so a failure can be reproduced without pushing. `Running locally` above has the run commands.
 
-| Step | Command | Result on 2026-11-22 |
+| Step | Command | Result on 2026-12-04 |
 |---|---|---|
 | Format | `npm run format:check` | run on Node 24.14.0 (host) and on Node 22.22.2 (`node:22.22.2-alpine3.23` container, full `npm ci`): all matched files use Prettier code style |
 | Typecheck | `npm run typecheck` | run on both, passed |
 | Lint | `npm run lint` | run on both, 0 errors, 4 warnings (`no-explicit-any`) |
 | Build | `npm run build` | run on both, passed |
-| Unit tests | `npm run test:ci` | run on both: 179 passed in 9 suites (about 16 s); coverage 97.0 % statements, 89.7 % branches (`--coverage`) |
-| Dependency audit | `npm audit --audit-level=high --omit=dev` (CI) | run on both: found 0 vulnerabilities. The `uuid` advisory of 2026-11-21 (GHSA-w5hq-g745-h8pq) is fixed by `uuid` 11.1.1 (see `limitations.md`). The full `npm audit` (with dev dependencies) still lists 6 moderate findings, all one `minimatch` ReDoS advisory (GHSA-g3hv-75wg-m249) through the dev-only `@typescript-eslint` 7 packages: accepted exception, see `limitations.md` |
-| SAST | `semgrep scan --config p/typescript --config p/nodejs --config p/secrets --error --metrics=off` (semgrep 1.180.0, as CI) | run, 111 rules on 59 files: 0 findings |
-| Image | `docker build --platform linux/amd64 -t platform-demo/payment-service:local .` | run, passed; both `FROM` lines carry `@sha256:`; content size 72.5 MB (328 MB unpacked disk usage), user `10001:10001` |
-| Image scan | `trivy image --severity CRITICAL,HIGH --exit-code 1 platform-demo/payment-service:local` (Trivy 0.76.1) | run, exit 0 (alpine 3.23.4 and all Node packages: 0 findings) |
-| Container | `docker ps` health, whole shop `local/up.sh` + `local/smoke.sh` | run: the exec-form `HEALTHCHECK` reports `healthy`; `SMOKE PASSED` (87 PASS) three times in a row with this image in the shop (checkout charges a success card, a declined card and an insufficient-funds card each run); the service logged 31 info and 6 warning lines (the expected declines) and 0 error lines |
-| Secret scan | `pre-commit run --all-files` (`.pre-commit-config.yaml`, gitleaks) or `gitleaks git --redact` | run with the gitleaks binary of the pre-commit cache (`gitleaks git --redact`, full history, 61 commits): no leaks found |
-| Workflow lint | `actionlint` | run on 2026-11-21 (actionlint 1.7.12), no findings; not re-run for the workflows v3.8.0 pin change |
-| Docs | `mkdocs build --strict` (mkdocs 1.6.1 + mkdocs-techdocs-core 1.7.1, Python 3.12 venv) and the link check `python3 -I tools/check-md-links.py .` from `platform-demo-workflows` (relative links in `README.md` and `docs/`) | run, both passed |
+| Unit tests | `npm run test:ci` | run on both: 284 passed, 25 skipped (the Postgres tests), 15 of 17 suites |
+| Integration tests (real Postgres) | `npm run test:integration` (needs Docker: starts its own `postgres:17-alpine`, or set `TEST_DATABASE_URL`) | run on the host: 25 passed in 2 suites (migrations with concurrent replicas, concurrent duplicates, void against charge, restart, silent database). With the unit tests (`PG_INTEGRATION=1 npx jest --runInBand --coverage`): 309 passed, coverage 95.6 % statements, 87.1 % branches. Not run by the pipeline yet |
+| Dependency audit | `npm audit --audit-level=high --omit=dev` (CI) | run on both: found 0 vulnerabilities. The full `npm audit` (with dev dependencies) lists the accepted dev-only findings in `limitations.md` |
+| SAST | `semgrep scan --config p/typescript --config p/nodejs --config p/secrets --error --metrics=off` (semgrep 1.180.0, as CI) | run, 111 rules on 81 files: 0 findings |
+| Proto contract | `buf breaking` against `main` (buf 1.75.0, `FILE` rules, as CI) | passed (additive only). `buf lint` reports the same two `PACKAGE_DIRECTORY` findings as on `main` (two packages in `proto/`; report only in CI) |
+| Image | `docker build --platform linux/amd64 -t platform-demo/payment-service:local .` | run, passed; both `FROM` lines carry `@sha256:`; content size 73.1 MB (331 MB unpacked disk usage), user `10001:10001` |
+| Image scan | `trivy image --severity CRITICAL,HIGH --exit-code 1 platform-demo/payment-service:local` (Trivy 0.76.1) | run, exit 0: 0 findings |
+| Replicas and restarts | the real image: 3 containers (read-only root filesystem) and one Postgres | run: started before the database (`NOT_SERVING`, then `SERVING`, one migration); 900 concurrent calls on 60 keys gave one transaction and one row per key; 30 keys with two amounts: one amount won; 150 `VoidCharge`/`Charge` races left no money held; a client deadline during a held-up write answered `NOT_RECORDED` and later `CHARGED`; restart of all replicas and of the database kept the records; `SIGKILL` during a write ended in exactly one charge; `docker stop` with a held-up keyed `Charge`, and with the slowest charge (4.6 s), answered the call and exited 0; every log line JSON; `OTEL_LOGS_EXPORTER=none` against a recording collector: traces and metrics only |
+| TLS to Postgres | the image against a TLS-only Postgres (secure overlay of the local stack, `local/secure/verify.sh`) | run: `SECURE VERIFY PASSED` (61 checks, all data services); payment-service migrates with `sslmode=verify-full`, non-TLS is refused, and with another CA it does not get ready (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`) |
+| Whole shop | `local/up.sh` + `local/smoke.sh` on the default stack (with a `payment-db`) | run: `SMOKE PASSED` (89 PASS); payment-service logged 12 info and 2 warning lines, all JSON, no error; keyed `Charge`, repeat, `GetChargeStatus`, `VoidCharge` and the refused repeat behaved as in [API](docs/api.md). checkout sends no key yet. `verify-signals.py` (observability stack) was not run |
+| Secret scan | `gitleaks git --redact` (gitleaks of the pre-commit cache, full history) | run: no leaks found |
+| Docs | `mkdocs build --strict` and the link check `python3 -I tools/check-md-links.py .` from `platform-demo-workflows` (relative links in `README.md` and `docs/`) | run, both passed |
 
-Not run: OTLP export against a real collector (the metrics are pushed, there is no scrape endpoint; the unit tests cover `payment_charges_total` and `build_info`), several replicas, `docker stop` timing of the final image.
+Not run: anything against a cluster or RDS, OTLP export to a real collector backend, the integration tests in the pipeline, `actionlint` (no workflow changed).
 
 ## Project structure
 
@@ -392,3 +395,4 @@ Not run: OTLP export against a real collector (the metrics are pushed, there is 
 - On `SIGTERM` in-flight RPCs are drained for at most `SHUTDOWN_DRAIN_TIMEOUT_MS` (default 6 s); a call that outlasts it is cancelled. The `Check` health handler answers `NOT_SERVING` during the drain, but `Watch` is not implemented.
 - Dependencies, 2026-11-22: `uuid` was raised from 9.0.1 to 11.1.1 to clear the moderate advisory GHSA-w5hq-g745-h8pq (v3/v5/v6 with a caller-supplied buffer; the service only calls `v4()` and `v5(name, namespace)`). 11.1.1 is the backport on the 11.x line that still works with `require`; the refund id of a given transaction id is unchanged.
 - Accepted exception, 2026-11-22: `npm audit` (all dependencies) reports one moderate `minimatch` advisory (GHSA-g3hv-75wg-m249, ReDoS) through the dev-only `@typescript-eslint` 7 packages; the fix is a major bump of the lint toolchain (`@typescript-eslint` 8). It is not in the image (`npm prune --omit=dev`) and CI audits with `--omit=dev`, which finds 0. Revisit only if the lint toolchain is updated for another reason.
+- Open finding, 2026-12-04: `npm audit` (all dependencies) also reports `cross-spawn` 7.0.6 (critical and high, command injection **on Windows**: GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) through the dev-only `eslint` and `jest`. It is not in the image and `npm audit --omit=dev` finds 0. The fixed releases (7.1.x) were less than 7 days old, the cooldown of `.github/dependabot.yml`; update the lock file afterwards.
