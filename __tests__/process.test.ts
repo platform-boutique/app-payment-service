@@ -1,9 +1,11 @@
 /**
  * The REAL server in a child process (ts-node, transpile only): JSON log shape, trace correlation of the logs of a
  * request with an incoming traceparent, JSON startup failure, SIGTERM exit. Telemetry ON points at a port where
- * nobody listens: the service must start, serve and exit anyway.
+ * nobody listens: the service must start, serve and exit anyway. A collector that records what is pushed shows the
+ * effect of OTEL_LOGS_EXPORTER=none.
  */
 import { spawn } from 'child_process';
+import http2 from 'http2';
 import net from 'net';
 import path from 'path';
 import * as grpc from '@grpc/grpc-js';
@@ -17,6 +19,9 @@ const TELEMETRY_VARS = [
   'ENABLE_TRACING',
   'PYROSCOPE_ADDR',
   'ENABLE_PROFILING',
+  'OTEL_LOGS_EXPORTER',
+  'OTEL_METRIC_EXPORT_INTERVAL',
+  'DATABASE_URL',
   'LOG_LEVEL',
   'SERVICE_VERSION',
 ];
@@ -75,6 +80,34 @@ function client(port: number) {
     `127.0.0.1:${port}`,
     grpc.credentials.createInsecure(),
   );
+}
+
+/** An OTLP/gRPC collector that accepts every export and remembers which services were called. */
+async function recordingCollector() {
+  const calls: string[] = [];
+  const server = http2.createServer();
+  const sessions = new Set<http2.ServerHttp2Session>();
+  server.on('session', (session) => sessions.add(session));
+  server.on('stream', (stream, headers) => {
+    calls.push(String(headers[':path']));
+    stream.on('error', () => undefined);
+    stream.resume();
+    stream.respond(
+      { ':status': 200, 'content-type': 'application/grpc' },
+      { waitForTrailers: true },
+    );
+    stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '0' }));
+    stream.end(Buffer.from([0, 0, 0, 0, 0])); // one empty response message
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    signals: () => [...new Set(calls.map((c) => c.split('.')[3]))].sort(),
+    close: () => {
+      sessions.forEach((s) => s.destroy());
+      server.close();
+    },
+  };
 }
 
 // The real server process uses the system clock: a far-future expiry keeps the test independent of today.
@@ -185,7 +218,39 @@ describe('real server process', () => {
     }
   }, 60000);
 
-  it('an unusable setting is one JSON line and exit 1, no stack on stdout', async () => {
+  it.each([
+    [undefined, ['logs', 'metrics', 'trace']],
+    ['none', ['metrics', 'trace']],
+  ])(
+    'OTEL_LOGS_EXPORTER=%s: the collector receives %j',
+    async (logsExporter, expected) => {
+      const collector = await recordingCollector();
+      const port = await freePort();
+      const p = start({
+        PORT: String(port),
+        OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}`,
+        ...(logsExporter ? { OTEL_LOGS_EXPORTER: logsExporter } : {}),
+      });
+      try {
+        await p.waitFor('"starting"');
+        const c = client(port);
+        await new Promise<void>((resolve, reject) =>
+          c.charge(chargeReq(), (e: Error | null) => (e ? reject(e) : resolve())),
+        );
+        c.close();
+        p.child.kill('SIGTERM'); // the shutdown flushes every signal
+        expect(await p.exited).toBe(0);
+        expect(collector.signals()).toEqual(expected);
+        // The logs stay on stdout either way.
+        expect(p.lines().map((l) => l.message)).toContain('Transaction processed');
+      } finally {
+        collector.close();
+      }
+    },
+    60000,
+  );
+
+  it('an unusable setting is one JSON line and exit 1, its stack inside the object', async () => {
     const taken = net.createServer();
     await new Promise<void>((r) => taken.listen(0, '::', r));
     const port = (taken.address() as net.AddressInfo).port;
@@ -194,8 +259,8 @@ describe('real server process', () => {
       expect(await p.exited).toBe(1);
       const last = p.lines().pop();
       expect(last).toMatchObject({ severity: 'error' });
-      expect(typeof last.error).toBe('string');
-      expect(JSON.stringify(last)).not.toContain('    at ');
+      expect(last.error).not.toContain('\n    at ');
+      expect(last.stack).toContain('\n    at ');
     } finally {
       taken.close();
     }

@@ -5,8 +5,17 @@ package hipstershop;
 service PaymentService {
   rpc Charge(ChargeRequest) returns (ChargeResponse) {}
   // Simulated refund of an earlier charge (additive). Idempotent: the same
-  // transaction_id always returns the same refund_id.
+  // transaction_id always returns the same refund_id. A charge that was made with an idempotency key is recorded:
+  // its refund is in full (amount absent or equal to what was charged, else FAILED_PRECONDITION
+  // "refund_amount_mismatch") and shows in GetChargeStatus. A transaction_id without a record is accepted unchecked.
   rpc Refund(RefundRequest) returns (RefundResponse) {}
+  // What is recorded under an idempotency key (additive, read only). CHARGE_STATE_NOT_RECORDED is NOT final: a
+  // Charge sent earlier may still be on its way. To close a key use VoidCharge.
+  rpc GetChargeStatus(GetChargeStatusRequest) returns (ChargeStatusResponse) {}
+  // Closes an idempotency key (additive, idempotent). Once it answered OK, no money is held under the key and no
+  // Charge with it will ever succeed, including one still on its way: a charge that had happened is refunded
+  // (CHARGE_STATE_REFUNDED), otherwise the key is blocked (CHARGE_STATE_VOIDED).
+  rpc VoidCharge(VoidChargeRequest) returns (ChargeStatusResponse) {}
 }
 
 message Money {
@@ -25,10 +34,41 @@ message CreditCardInfo {
 message ChargeRequest {
   Money amount = 1;
   CreditCardInfo credit_card = 2;
+  // Optional (additive). Empty = none: the call behaves as it always has. With a key the service charges at most
+  // once per key: a repeat with the same amount answers the original transaction_id, another amount is refused with
+  // ALREADY_EXISTS "idempotency_key_reused". 1-128 characters of A-Z a-z 0-9 . _ : - ; it is stored and logged, so
+  // never a session token or personal data. A failed call records nothing.
+  string idempotency_key = 3;
 }
 
 message ChargeResponse {
   string transaction_id = 1;
+  // true only when the charge is stored under the request's idempotency_key. false for a call without a key and on
+  // a service without a database: a repeat of that call charges again.
+  bool idempotency_recorded = 2;
+}
+
+enum ChargeState {
+  CHARGE_STATE_UNSPECIFIED = 0; // never sent; treat it, and any value not listed here, as "outcome unknown"
+  CHARGE_STATE_NOT_RECORDED = 1; // nothing under the key at the time of the read
+  CHARGE_STATE_CHARGED = 2;      // the money is taken
+  CHARGE_STATE_REFUNDED = 3;     // it was taken and has been refunded; final
+  CHARGE_STATE_VOIDED = 4;       // closed by VoidCharge before anything was taken; final
+}
+
+message GetChargeStatusRequest {
+  string idempotency_key = 1;
+}
+
+message VoidChargeRequest {
+  string idempotency_key = 1;
+}
+
+message ChargeStatusResponse {
+  ChargeState state = 1;
+  string transaction_id = 2; // CHARGED and REFUNDED
+  string refund_id = 3;      // REFUNDED
+  Money amount = 4;          // CHARGED and REFUNDED: the amount that was charged
 }
 
 message RefundRequest {

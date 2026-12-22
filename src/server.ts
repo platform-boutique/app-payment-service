@@ -1,6 +1,7 @@
 import './fatal'; // first: uncaught errors, also while loading, are one JSON line
 import {
   flushTelemetry,
+  observeDatabasePool,
   recordPaymentOutcome,
   startRpcMetrics,
   telemetryConfig,
@@ -12,6 +13,11 @@ import { createLogger } from './logger';
 import { makeHandlers } from './handlers';
 import { addReflection } from './reflection';
 import { createHealth, createShutdown, drainTimeoutFromEnv } from './lifecycle';
+import { systemClock } from './clock';
+import { PostgresChargeStore } from './charge-store';
+import { Database } from './database';
+import { resolveDatabaseConfig, type DatabaseConfig } from './database-config';
+import { waitForSchema } from './schema-wait';
 
 // ---------------------------------------------------------------------------
 // Logger
@@ -44,12 +50,47 @@ const paymentProto = (grpc.loadPackageDefinition(paymentDefinition) as any).hips
 const healthProto = (grpc.loadPackageDefinition(healthDefinition) as any).grpc.health.v1;
 
 // ---------------------------------------------------------------------------
-// gRPC handlers (src/handlers.ts)
+// Database (charge records) and gRPC handlers (src/handlers.ts). Without DATABASE_URL there are no records.
 // ---------------------------------------------------------------------------
 
-const handlers = makeHandlers({ logger, startRpcMetrics, recordPaymentOutcome });
+function databaseConfig(): DatabaseConfig | null {
+  try {
+    return resolveDatabaseConfig(process.env);
+  } catch (err) {
+    logger.error({ error: err }, 'startup failed');
+    process.exit(1);
+  }
+}
 
-const health = createHealth();
+const dbConfig = databaseConfig();
+const database = dbConfig
+  ? new Database(dbConfig, (error) => logger.warn({ error }, 'Database connection lost'))
+  : null;
+if (database) observeDatabasePool(() => database.stats());
+const records = database ? new PostgresChargeStore(database) : null;
+const handlers = makeHandlers({ logger, startRpcMetrics, recordPaymentOutcome, records });
+
+// With a database the service is NOT_SERVING until the schema is ready, so that a rollout does not replace working
+// pods by pods that cannot reach it. A later database outage does not change it (calls without records still work).
+const health = createHealth(database === null);
+let stopping = false;
+
+async function prepareDatabase(db: Database): Promise<void> {
+  try {
+    const version = await waitForSchema({
+      migrate: () => db.migrate(),
+      logger,
+      clock: systemClock,
+      isStopping: () => stopping,
+    });
+    if (version === null || stopping) return;
+    health.setServing(true);
+    logger.info({ schema_version: version }, 'Database ready');
+  } catch (err) {
+    logger.error({ error: err }, 'startup failed');
+    process.exit(1);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Bootstrap
@@ -74,9 +115,15 @@ function main(): void {
         port: boundPort,
         telemetry: telemetryConfig.telemetryReason,
         profiling: telemetryConfig.profilingReason,
+        database: dbConfig ? dbConfig.description : 'off: no DATABASE_URL',
       },
       'starting',
     );
+    if (database) {
+      void prepareDatabase(database);
+    } else {
+      logger.warn('DATABASE_URL is not set: idempotency keys are accepted but not recorded');
+    }
   });
 
   // SIGTERM/SIGINT: health -> NOT_SERVING, wait for in-flight calls (tryShutdown, bounded),
@@ -84,13 +131,18 @@ function main(): void {
   const shutdown = createShutdown({
     server,
     health,
+    closeDatabase: database ? () => database.close() : undefined,
     flushTelemetry,
     exit: process.exit,
     logger,
     drainTimeoutMs: drainTimeoutFromEnv(),
   });
-  process.once('SIGTERM', () => void shutdown());
-  process.once('SIGINT', () => void shutdown());
+  const stop = () => {
+    stopping = true;
+    void shutdown();
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
 }
 
 main();

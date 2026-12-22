@@ -23,6 +23,18 @@ spec:
   owner: group:default/maintainers
   system: shop
   providesApis: [payment-service-api]
+  dependsOn:
+    - resource:default/payment-db
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: payment-db
+  description: Postgres database owned by payment-service (charge records, no card data).
+spec:
+  type: database
+  owner: group:default/maintainers
+  system: shop
 ---
 apiVersion: backstage.io/v1alpha1
 kind: API

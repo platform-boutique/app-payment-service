@@ -1,14 +1,19 @@
 import * as grpc from '@grpc/grpc-js';
+import { maskCard, type ChargeDeps, type ChargeRequest, type ChargeResponse } from './charge';
+import type { ChargeStore } from './charge-store';
+import { isValidIdempotencyKey } from './idempotency-key';
 import {
-  charge,
-  maskCard,
-  type ChargeDeps,
-  type ChargeRequest,
-  type ChargeResponse,
-} from './charge';
-import { refund, type RefundRequest, type RefundResponse } from './refund';
-import { PaymentError, toGrpcError } from './errors';
+  chargeStatus,
+  processCharge,
+  processRefund,
+  voidCharge,
+  type ChargeStatusResponse,
+  type KeyRequest,
+} from './payments';
+import type { RefundRequest, RefundResponse } from './refund';
+import { PaymentError, PaymentStoreUnavailable, toGrpcError } from './errors';
 import type { Logger } from './logger';
+import { framesOf } from './redaction';
 import type { PaymentOutcome } from './metrics';
 
 /** Starts an RPC measurement; the returned function records the final status code. */
@@ -18,8 +23,45 @@ export interface HandlerDeps {
   logger: Logger;
   startRpcMetrics: StartRpcMetrics;
   chargeDeps?: ChargeDeps;
+  /** The charge records; null or absent without a database. */
+  records?: ChargeStore | null;
   /** Counts a finished Charge call by outcome; defaults to a no-op. */
   recordPaymentOutcome?: (outcome: PaymentOutcome) => void;
+}
+
+/**
+ * One line for a failed call. An expected failure is a warning with its reason; records that cannot be used are an
+ * error with the database's message; anything else is a bug: an error with the type and the stack frames, never the
+ * message of the exception (it could quote the request).
+ */
+function logFailure(
+  logger: Logger,
+  message: string,
+  fields: Record<string, unknown>,
+  err: unknown,
+): void {
+  const { code } = toGrpcError(err);
+  if (err instanceof PaymentError) {
+    const entry = { ...fields, reason: err.reason, grpc_code: code };
+    if (err instanceof PaymentStoreUnavailable) {
+      logger.error({ ...entry, error: err.detail }, message);
+    } else {
+      logger.warn({ ...entry, error: err.reason }, message);
+    }
+    return;
+  }
+  const errorName = err instanceof Error ? err.name : typeof err;
+  logger.error(
+    {
+      ...fields,
+      reason: 'internal_error',
+      grpc_code: code,
+      error_name: errorName,
+      error: errorName,
+      stack: framesOf(err),
+    },
+    `${message} unexpectedly`,
+  );
 }
 
 /**
@@ -31,6 +73,7 @@ export function makeHandlers({
   logger,
   startRpcMetrics,
   chargeDeps,
+  records = null,
   recordPaymentOutcome = () => undefined,
 }: HandlerDeps) {
   function chargeHandler(
@@ -43,34 +86,27 @@ export function makeHandlers({
     const amount = req.amount
       ? { currency: req.amount.currency_code, units: req.amount.units, nanos: req.amount.nanos }
       : undefined;
-    logger.info({ card, amount }, 'PaymentService#Charge invoked');
+    // A key that does not pass the check is not written to the log.
+    const key = req.idempotency_key && isValidIdempotencyKey(req.idempotency_key);
+    const keyField = key ? { idempotency_key: req.idempotency_key } : {};
+    logger.info({ card, amount, ...keyField }, 'PaymentService#Charge invoked');
 
-    charge(req, { logger, ...chargeDeps }).then(
-      (response) => {
+    processCharge(req, records, { logger, ...chargeDeps }).then(
+      ({ response, replayed }) => {
+        if (replayed) {
+          logger.info(
+            { ...keyField, transaction_id: response.transaction_id },
+            'Charge replayed, nothing new was charged',
+          );
+        }
         endMetrics(grpc.status.OK);
-        recordPaymentOutcome('success');
+        recordPaymentOutcome(replayed ? 'replayed' : 'success');
         callback(null, response);
       },
       (err: unknown) => {
         const { code, message } = toGrpcError(err);
         recordPaymentOutcome(err instanceof PaymentError ? err.reason : 'internal_error');
-        if (err instanceof PaymentError) {
-          logger.warn(
-            { card, reason: err.reason, grpc_code: code, error: err.reason },
-            'Charge failed',
-          );
-        } else {
-          const errorName = err instanceof Error ? err.name : typeof err;
-          logger.error(
-            {
-              card,
-              grpc_code: code,
-              error_name: errorName,
-              error: errorName,
-            },
-            'Charge failed unexpectedly',
-          );
-        }
+        logFailure(logger, 'Charge failed', { card, ...keyField }, err);
         endMetrics(code);
         callback({ code, message });
       },
@@ -83,28 +119,69 @@ export function makeHandlers({
   ): void {
     const endMetrics = startRpcMetrics('Refund');
     const { transaction_id: transactionId } = call.request;
-    try {
-      const response = refund(call.request);
-      logger.info(
-        { transaction_id: transactionId, refund_id: response.refund_id },
-        'Refund processed',
-      );
-      endMetrics(grpc.status.OK);
-      callback(null, response);
-    } catch (err: unknown) {
-      const { code, message } = toGrpcError(err);
-      logger.warn(
-        {
-          transaction_id: transactionId,
-          reason: err instanceof PaymentError ? err.reason : 'internal_error',
-          grpc_code: code,
-        },
-        'Refund failed',
-      );
-      endMetrics(code);
-      callback({ code, message });
-    }
+    processRefund(call.request, records).then(
+      ({ response, idempotencyKey }) => {
+        logger.info(
+          {
+            transaction_id: transactionId,
+            refund_id: response.refund_id,
+            ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+          },
+          'Refund processed',
+        );
+        endMetrics(grpc.status.OK);
+        callback(null, response);
+      },
+      (err: unknown) => {
+        const { code, message } = toGrpcError(err);
+        logFailure(logger, 'Refund failed', { transaction_id: transactionId }, err);
+        endMetrics(code);
+        callback({ code, message });
+      },
+    );
   }
 
-  return { charge: chargeHandler, refund: refundHandler };
+  /** GetChargeStatus and VoidCharge: both take a key and answer what is recorded under it. */
+  function keyHandler(
+    method: 'GetChargeStatus' | 'VoidCharge',
+    operation: (request: KeyRequest, records: ChargeStore | null) => Promise<ChargeStatusResponse>,
+    done: string,
+  ) {
+    return (
+      call: grpc.ServerUnaryCall<KeyRequest, ChargeStatusResponse>,
+      callback: grpc.sendUnaryData<ChargeStatusResponse>,
+    ): void => {
+      const endMetrics = startRpcMetrics(method);
+      const raw = call.request.idempotency_key;
+      const keyField = raw && isValidIdempotencyKey(raw) ? { idempotency_key: raw } : {};
+      operation(call.request, records).then(
+        (response) => {
+          logger.info(
+            {
+              ...keyField,
+              state: response.state,
+              transaction_id: response.transaction_id,
+              refund_id: response.refund_id,
+            },
+            done,
+          );
+          endMetrics(grpc.status.OK);
+          callback(null, response);
+        },
+        (err: unknown) => {
+          const { code, message } = toGrpcError(err);
+          logFailure(logger, `${method} failed`, keyField, err);
+          endMetrics(code);
+          callback({ code, message });
+        },
+      );
+    };
+  }
+
+  return {
+    charge: chargeHandler,
+    refund: refundHandler,
+    getChargeStatus: keyHandler('GetChargeStatus', chargeStatus, 'Charge status answered'),
+    voidCharge: keyHandler('VoidCharge', voidCharge, 'Charge voided'),
+  };
 }

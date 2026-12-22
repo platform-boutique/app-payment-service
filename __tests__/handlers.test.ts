@@ -208,6 +208,11 @@ describe('Charge — unexpected failure', () => {
     expect(result.message).toBe('internal_error: unexpected payment failure');
     expect(metricCodes).toEqual([['Charge', grpc.status.INTERNAL]]);
     expectNoCardDataInLogs(card);
+    // The type and the stack frames are logged; the message of the exception is not.
+    const output = lines.join('');
+    expect(output).toContain('Charge failed unexpectedly');
+    expect(output).toMatch(/"stack":"\s+at /);
+    expect(output).not.toContain('boom');
   });
 });
 

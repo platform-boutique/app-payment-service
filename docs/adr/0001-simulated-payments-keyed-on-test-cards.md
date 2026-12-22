@@ -1,6 +1,6 @@
 # 1. Simulated payments, outcomes keyed on documented test cards, no card data in telemetry
 
-Status: accepted (reconstructed from the code and the earlier README).
+Status: accepted (reconstructed from the code and the earlier README). The statements below about idempotency and about what `Refund` can check are replaced by [ADR 2](0002-charge-records-and-idempotency-keys.md).
 
 ## Context
 

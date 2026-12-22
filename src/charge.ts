@@ -39,10 +39,21 @@ export interface CreditCardInfo {
 export interface ChargeRequest {
   amount: Money | null;
   credit_card: CreditCardInfo | null;
+  /** Empty or absent: none (see payments.ts). */
+  idempotency_key?: string;
 }
 
 export interface ChargeResponse {
   transaction_id: string;
+  /** true: the charge is stored under the request's idempotency key. */
+  idempotency_recorded?: boolean;
+}
+
+/** A card and an amount that passed every check; what is left to do is to take the money. */
+export interface Authorization {
+  brand: string;
+  last4: string;
+  amount: Money;
 }
 
 export interface ChargeDeps {
@@ -112,7 +123,38 @@ export async function charge(
   request: ChargeRequest,
   deps: ChargeDeps = {},
 ): Promise<ChargeResponse> {
-  const logger = deps.logger ?? defaultLogger;
+  const authorization = await authorize(request, deps);
+  const transactionId = uuidv4();
+  logProcessed(authorization, transactionId, deps);
+  return { transaction_id: transactionId };
+}
+
+/** The one log line of a charge that was made. */
+export function logProcessed(
+  { brand, last4, amount }: Authorization,
+  transactionId: string,
+  deps: ChargeDeps = {},
+  idempotencyKey?: string,
+): void {
+  (deps.logger ?? defaultLogger).info(
+    {
+      brand,
+      last4,
+      currency: amount.currency_code,
+      units: amount.units,
+      nanos: amount.nanos,
+      transaction_id: transactionId,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+    },
+    'Transaction processed',
+  );
+}
+
+/** Every check of a charge, and the simulated answer of the issuer. Takes no money and stores nothing. */
+export async function authorize(
+  request: ChargeRequest,
+  deps: ChargeDeps = {},
+): Promise<Authorization> {
   const clock = deps.clock ?? systemClock;
   const { amount, credit_card: creditCard } = request;
 
@@ -172,18 +214,5 @@ export async function charge(
       throw new ProcessingError();
   }
 
-  const transactionId = uuidv4();
-  logger.info(
-    {
-      brand: cardType,
-      last4,
-      currency: amount?.currency_code,
-      units: amount?.units,
-      nanos: amount?.nanos,
-      transaction_id: transactionId,
-    },
-    'Transaction processed',
-  );
-
-  return { transaction_id: transactionId };
+  return { brand: cardType, last4, amount };
 }
