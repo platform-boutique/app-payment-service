@@ -336,7 +336,7 @@ Requirements: Node.js 22 (`.nvmrc`; the table below was produced on 2026-12-04 o
 | Lint | `npm run lint` | run on both, 0 errors, 4 warnings (`no-explicit-any`) |
 | Build | `npm run build` | run on both, passed |
 | Unit tests | `npm run test:ci` | run on both: 284 passed, 25 skipped (the Postgres tests), 15 of 17 suites |
-| Integration tests (real Postgres) | `npm run test:integration` (needs Docker: starts its own `postgres:17-alpine`, or set `TEST_DATABASE_URL`) | run on the host: 25 passed in 2 suites (migrations with concurrent replicas, concurrent duplicates, void against charge, restart, silent database). With the unit tests (`PG_INTEGRATION=1 npx jest --runInBand --coverage`): 309 passed, coverage 95.6 % statements, 87.1 % branches. Not run by the pipeline yet |
+| Integration tests (real Postgres) | `npm run test:integration` (needs Docker: starts its own `postgres:17-alpine`, or set `TEST_DATABASE_URL`) | run on the host: 25 passed in 2 suites (migrations with concurrent replicas, concurrent duplicates, void against charge, restart, silent database). With the unit tests (`PG_INTEGRATION=1 npx jest --runInBand --coverage`): 309 passed, coverage 95.6 % statements, 87.1 % branches. Run by the pipeline since the caller sets `integration-command` (P1-16, first run on the release pull request) |
 | Dependency audit | `npm audit --audit-level=high --omit=dev` (CI) | run on both: found 0 vulnerabilities. The full `npm audit` (with dev dependencies) lists the accepted dev-only findings in `limitations.md` |
 | SAST | `semgrep scan --config p/typescript --config p/nodejs --config p/secrets --error --metrics=off` (semgrep 1.180.0, as CI) | run, 111 rules on 81 files: 0 findings |
 | Proto contract | `buf breaking` against `main` (buf 1.75.0, `FILE` rules, as CI) | passed (additive only). `buf lint` reports the same two `PACKAGE_DIRECTORY` findings as on `main` (two packages in `proto/`; report only in CI) |
@@ -348,7 +348,7 @@ Requirements: Node.js 22 (`.nvmrc`; the table below was produced on 2026-12-04 o
 | Secret scan | `gitleaks git --redact` (gitleaks of the pre-commit cache, full history) | run: no leaks found |
 | Docs | `mkdocs build --strict` and the link check `python3 -I tools/check-md-links.py .` from `platform-demo-workflows` (relative links in `README.md` and `docs/`) | run, both passed |
 
-Not run: anything against a cluster or RDS, OTLP export to a real collector backend, the integration tests in the pipeline, `actionlint` (no workflow changed).
+Not run: anything against a cluster or RDS, OTLP export to a real collector backend, the new pipeline job itself (first run on the release pull request).
 
 ## Project structure
 

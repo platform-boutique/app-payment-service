@@ -22,6 +22,7 @@ jobs:
     uses: platform-boutique/platform-demo-workflows/.github/workflows/service-ci-node.yaml@4e25ad45aa4672355cde027a2a053c956f38576f # v3.8.0
     with:
       smoke-port: "50051"
+      integration-command: "npm run test:integration"
       trivyignores: .trivyignore
 
   # The merge button: waits for you to approve the environment `merge` on the run page (Review deployments), then squash-merges the
